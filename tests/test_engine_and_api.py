@@ -1,0 +1,344 @@
+"""Automated tests for Stryk cricket engine, QR generator, API auth, and device handoff."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from http.cookiejar import CookieJar
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import HTTPCookieProcessor, Request, build_opener
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from engine import replay_match, validate_event
+from qr import make_qr_matrix, qr_svg
+from server import create_app_server
+
+
+def _meta(overs: int = 2, players_per_side: int = 4) -> dict:
+    return {
+        "id": "m_test01",
+        "match_code": "STRYK-1001",
+        "title": "Test Match",
+        "venue": "Oval",
+        "team_a": "Alpha",
+        "team_b": "Beta",
+        "overs": overs,
+        "players_per_side": players_per_side,
+        "toss_winner": "Alpha",
+        "toss_decision": "bat",
+        "squad_a": ["A1", "A2", "A3", "A4"],
+        "squad_b": ["B1", "B2", "B3", "B4"],
+        "created_at": "2026-12-19T00:00:00+00:00",
+        "updated_at": "2026-12-19T00:00:00+00:00",
+    }
+
+
+def _apply(events: list[dict], etype: str, payload: dict, meta: dict | None = None) -> dict:
+    m = meta or _meta()
+    st = replay_match(m, events)
+    err = validate_event(st, etype, payload)
+    if err:
+        raise ValueError(err)
+    events.append({"seq": len(events) + 1, "event_type": etype, "payload": payload})
+    return replay_match(m, events)
+
+
+class EngineTests(unittest.TestCase):
+    def test_strike_rotation_and_over_completion_with_maiden(self):
+        m = _meta(overs=2, players_per_side=11)
+        events = [{"seq": 1, "event_type": "start_innings", "payload": {"striker": "A1", "non_striker": "A2", "bowler": "B1"}}]
+        st = replay_match(m, events)
+        # 6 dots -> maiden over, end of over rotates strike A1 <-> A2
+        for _ in range(6):
+            st = _apply(events, "ball", {"bat_runs": 0}, m)
+        inn = st["innings"][0]
+        self.assertEqual(inn["overs_display"], "1.0")
+        self.assertEqual(inn["striker"], "A2")
+        self.assertEqual(inn["non_striker"], "A1")
+        self.assertTrue(inn["needs_new_bowler"])
+        self.assertEqual(inn["bowlers"]["B1"]["maidens"], 1)
+        # Same bowler cannot bowl consecutive overs
+        with self.assertRaises(ValueError):
+            _apply(events, "set_bowler", {"bowler": "B1"}, m)
+        st = _apply(events, "set_bowler", {"bowler": "B2"}, m)
+        # Single rotates strike back to A1
+        st = _apply(events, "ball", {"bat_runs": 1}, m)
+        self.assertEqual(st["innings"][0]["striker"], "A1")
+        self.assertEqual(st["innings"][0]["runs"], 1)
+
+    def test_wide_noball_free_hit_and_byes(self):
+        m = _meta(overs=2, players_per_side=11)
+        events = [{"seq": 1, "event_type": "start_innings", "payload": {"striker": "A1", "non_striker": "A2", "bowler": "B1"}}]
+        # Wide does not advance legal balls
+        st = _apply(events, "ball", {"extra_type": "wide", "extra_runs": 1}, m)
+        inn = st["innings"][0]
+        self.assertEqual(inn["runs"], 2)
+        self.assertEqual(inn["legal_balls"], 0)
+        self.assertEqual(inn["striker"], "A2")  # 1 running run swaps strike
+        # No ball + 4 off bat sets free hit
+        st = _apply(events, "ball", {"extra_type": "no_ball", "bat_runs": 4}, m)
+        inn = st["innings"][0]
+        self.assertEqual(inn["runs"], 7)
+        self.assertEqual(inn["legal_balls"], 0)
+        self.assertTrue(inn["free_hit"])
+        self.assertEqual(inn["batters"]["A2"]["fours"], 1)
+        # Wide persists free hit
+        st = _apply(events, "ball", {"extra_type": "wide"}, m)
+        self.assertTrue(st["innings"][0]["free_hit"])
+        # Bowled is disallowed on Free Hit
+        with self.assertRaises(ValueError):
+            _apply(events, "ball", {"is_wicket": True, "wicket_kind": "bowled"}, m)
+        # Run out IS allowed on Free Hit
+        st = _apply(events, "ball", {"is_wicket": True, "wicket_kind": "run_out", "out_batter": "A2", "fielder": "B2", "next_batter": "A3"}, m)
+        inn = st["innings"][0]
+        self.assertFalse(inn["free_hit"])
+        self.assertEqual(inn["wickets"], 1)
+        self.assertEqual(inn["bowlers"]["B1"]["wickets"], 0)  # Run out not credited to bowler
+        self.assertEqual(inn["legal_balls"], 1)
+        # Leg bye not charged to bowler
+        before_bw_runs = inn["bowlers"]["B1"]["runs"]
+        st = _apply(events, "ball", {"extra_type": "leg_bye", "extra_runs": 2}, m)
+        self.assertEqual(st["innings"][0]["bowlers"]["B1"]["runs"], before_bw_runs)
+        self.assertEqual(st["innings"][0]["extras"]["leg_byes"], 2)
+
+    def test_full_match_chase_and_result(self):
+        m = _meta(overs=1, players_per_side=3)
+        events = [{"seq": 1, "event_type": "start_innings", "payload": {"striker": "A1", "non_striker": "A2", "bowler": "B1"}}]
+        st = _apply(events, "ball", {"bat_runs": 6}, m)
+        st = _apply(events, "ball", {"bat_runs": 4}, m)
+        # End innings after 2 wickets (players_per_side=3 -> max_wickets=2)
+        st = _apply(events, "ball", {"is_wicket": True, "wicket_kind": "bowled", "next_batter": "A3"}, m)
+        st = _apply(events, "ball", {"is_wicket": True, "wicket_kind": "caught", "fielder": "B2"}, m)
+        self.assertEqual(st["status"], "innings_break")
+        self.assertEqual(st["innings"][0]["runs"], 10)
+        # Start 2nd innings chase of 11
+        st = _apply(events, "start_innings", {"striker": "B1", "non_striker": "B2", "bowler": "A1"}, m)
+        st = _apply(events, "ball", {"bat_runs": 6}, m)
+        st = _apply(events, "ball", {"bat_runs": 6}, m)
+        self.assertEqual(st["status"], "completed")
+        self.assertEqual(st["result"]["winner"], "Beta")
+        self.assertIn("Beta won by 2 wickets", st["result"]["summary"])
+
+    def test_custom_runs_reason_and_penalty_extras(self):
+        m = _meta(overs=2, players_per_side=11)
+        events = [{"seq": 1, "event_type": "start_innings", "payload": {"striker": "A1", "non_striker": "A2", "bowler": "B1"}}]
+        # 5 bat runs with Overthrow reason -> legal ball, credited to striker & bowler
+        st = _apply(events, "ball", {"bat_runs": 5, "run_reason": "Overthrow — 1 + 4 boundary"}, m)
+        inn = st["innings"][0]
+        self.assertEqual(inn["runs"], 5)
+        self.assertEqual(inn["legal_balls"], 1)
+        self.assertEqual(inn["batters"]["A1"]["runs"], 5)
+        self.assertEqual(inn["bowlers"]["B1"]["runs"], 5)
+        self.assertEqual(inn["recent_balls"][-1]["run_reason"], "Overthrow — 1 + 4 boundary")
+        self.assertIn("Overthrow", inn["commentary"][0]["text"])
+        # 5 penalty runs (helmet) -> credited to extras.penalty, NOT batter/bowler, NOT legal ball
+        st = _apply(events, "ball", {"extra_type": "penalty", "bat_runs": 0, "extra_runs": 5, "run_reason": "Penalty runs (helmet / equipment)"}, m)
+        inn = st["innings"][0]
+        self.assertEqual(inn["runs"], 10)
+        self.assertEqual(inn["legal_balls"], 1)
+        self.assertEqual(inn["extras"]["penalty"], 5)
+        self.assertEqual(inn["extras"]["total"], 5)
+        self.assertEqual(inn["bowlers"]["B1"]["runs"], 5)
+        self.assertEqual(inn["recent_balls"][-1]["label"], "5P")
+        self.assertIn("helmet", inn["commentary"][0]["text"])
+
+
+class QRTests(unittest.TestCase):
+    def test_qr_svg_and_finder_patterns(self):
+        url = "http://192.168.1.42:8080/handoff/abcDEF1234567890xyz_token"
+        mat = make_qr_matrix(url)
+        n = len(mat)
+        self.assertGreaterEqual(n, 21)
+        self.assertEqual((n - 17) % 4, 0)
+        # Top-left finder corners dark
+        for r in range(7):
+            self.assertEqual(mat[r][0], 1)
+            self.assertEqual(mat[r][6], 1)
+        svg = qr_svg(url)
+        self.assertIn("<svg", svg)
+        self.assertIn("</svg>", svg)
+        self.assertIn("<path d=\"", svg)
+
+    def test_qr_long_url_v7_plus(self):
+        url = "https://stryk-cricket.example.com/handoff/" + ("A" * 120)
+        mat = make_qr_matrix(url)
+        self.assertGreaterEqual(len(mat), 45)  # Version >= 7
+
+
+class APIClient:
+    def __init__(self, base_url: str) -> None:
+        self.base_url = base_url
+        self.cj = CookieJar()
+        self.opener = build_opener(HTTPCookieProcessor(self.cj))
+
+    def request(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = Request(
+            self.base_url + path,
+            data=data,
+            method=method,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with self.opener.open(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except HTTPError as err:
+            return err.code, json.loads(err.read().decode("utf-8"))
+
+
+class ServerIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / "test.db"
+        self.server = create_app_server(host="127.0.0.1", port=0, db_path=self.db_path)
+        self.port = self.server.server_port
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def test_umpire_auth_and_device_handoff_lifecycle(self):
+        dev_a = APIClient(self.base_url)
+        dev_b = APIClient(self.base_url)
+        dev_c = APIClient(self.base_url)
+        spectator = APIClient(self.base_url)
+
+        # Device A creates match
+        code, data = dev_a.request(
+            "POST",
+            "/api/matches",
+            {
+                "team_a": "Lions",
+                "team_b": "Tigers",
+                "overs": 5,
+                "players_per_side": 11,
+                "umpire_pin": "2468",
+                "striker": "Sam",
+                "non_striker": "Max",
+                "bowler": "Jay",
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertTrue(data["is_umpire"])
+        mid = data["match"]["id"]
+        match_code = data["match"]["match_code"]
+
+        # Spectator can read match, cannot edit
+        code, sdata = spectator.request("GET", f"/api/matches/{mid}")
+        self.assertEqual(code, 200)
+        self.assertFalse(sdata["is_umpire"])
+        code, _ = spectator.request("POST", f"/api/matches/{mid}/events", {"event_type": "ball", "payload": {"bat_runs": 4}})
+        self.assertEqual(code, 401)
+        code, _ = spectator.request("POST", f"/api/matches/{mid}/undo", {})
+        self.assertEqual(code, 401)
+        code, _ = spectator.request("POST", f"/api/matches/{mid}/handoff", {"mode": "takeover"})
+        self.assertEqual(code, 401)
+        code, _ = spectator.request("DELETE", f"/api/matches/{mid}")
+        self.assertEqual(code, 401)
+
+        # Device A records two balls
+        code, data = dev_a.request("POST", f"/api/matches/{mid}/events", {"event_type": "ball", "payload": {"bat_runs": 4}, "expected_version": 1})
+        self.assertEqual(code, 200)
+        self.assertEqual(data["match"]["innings"][0]["runs"], 4)
+        code, data = dev_a.request("POST", f"/api/matches/{mid}/events", {"event_type": "ball", "payload": {"bat_runs": 1}, "expected_version": 2})
+        self.assertEqual(code, 200)
+        self.assertEqual(data["match"]["version"], 3)
+
+        # Device A creates ONE-TIME TAKEOVER handoff link (battery dying!)
+        code, ho = dev_a.request("POST", f"/api/matches/{mid}/handoff", {"mode": "takeover", "expires_minutes": 30, "label": "Backup phone"})
+        self.assertEqual(code, 201)
+        self.assertIn("<svg", ho["qr_svg"])
+        token = ho["url"].rsplit("/", 1)[-1]
+
+        # Link-preview bot calls preview twice — must NOT consume token!
+        code, prev1 = dev_b.request("GET", f"/api/handoff/preview?token={token}")
+        self.assertEqual(code, 200)
+        self.assertTrue(prev1["valid"])
+        self.assertEqual(prev1["mode"], "takeover")
+        code, prev2 = dev_b.request("GET", f"/api/handoff/preview?token={token}")
+        self.assertTrue(prev2["valid"])
+
+        # Device B claims takeover link
+        code, claimed = dev_b.request("POST", "/api/handoff/claim", {"token": token, "device_label": "Umpire iPhone 2"})
+        self.assertEqual(code, 200)
+        self.assertTrue(claimed["is_umpire"])
+        self.assertTrue(claimed["revoked_others"])
+        self.assertEqual(claimed["match"]["innings"][0]["runs"], 5)
+
+        # Token is now burned (cannot be reused!)
+        code, reuse = dev_c.request("POST", "/api/handoff/claim", {"token": token})
+        self.assertEqual(code, 400)
+
+        # Device A is now LOCKED OUT (CONTROL_TRANSFERRED)
+        code, blocked = dev_a.request("POST", f"/api/matches/{mid}/events", {"event_type": "ball", "payload": {"bat_runs": 6}})
+        self.assertEqual(code, 403)
+        self.assertEqual(blocked["code"], "CONTROL_TRANSFERRED")
+
+        # Device B continues seamlessly from exact state
+        code, data = dev_b.request("POST", f"/api/matches/{mid}/events", {"event_type": "ball", "payload": {"bat_runs": 6}, "expected_version": 3})
+        self.assertEqual(code, 200)
+        self.assertEqual(data["match"]["innings"][0]["runs"], 11)
+        self.assertEqual(data["match"]["innings"][0]["overs_display"], "0.3")
+
+        # Shared co-umpire link allows B and C to stay active together
+        code, sho = dev_b.request("POST", f"/api/matches/{mid}/handoff", {"mode": "shared", "expires_minutes": 60})
+        self.assertEqual(code, 201)
+        stoken = sho["url"].rsplit("/", 1)[-1]
+        code, sc = dev_c.request("POST", "/api/handoff/claim", {"token": stoken, "device_label": "Co-umpire"})
+        self.assertEqual(code, 200)
+        self.assertFalse(sc["revoked_others"])
+
+        # Stale version conflict protection
+        code, conf = dev_b.request("POST", f"/api/matches/{mid}/events", {"event_type": "ball", "payload": {"bat_runs": 1}, "expected_version": 2})
+        self.assertEqual(code, 409)
+        self.assertEqual(conf["code"], "VERSION_CONFLICT")
+
+        # Both B and C can score with correct version
+        code, _ = dev_c.request("POST", f"/api/matches/{mid}/events", {"event_type": "ball", "payload": {"bat_runs": 2}, "expected_version": 4})
+        self.assertEqual(code, 200)
+        code, _ = dev_b.request("POST", f"/api/matches/{mid}/undo", {"expected_version": 5})
+        self.assertEqual(code, 200)
+
+        # PIN recovery login rejects wrong PIN and accepts valid PIN with takeover
+        code, _ = dev_a.request("POST", "/api/auth/pin-login", {"match_code": match_code, "pin": "0000"})
+        self.assertEqual(code, 401)
+        code, rec = dev_a.request("POST", "/api/auth/pin-login", {"match_code": match_code, "pin": "2468", "takeover": True})
+        self.assertEqual(code, 200)
+        self.assertTrue(rec["is_umpire"])
+
+        # B and C are now locked out after A reclaimed with takeover
+        code, _ = dev_b.request("POST", f"/api/matches/{mid}/events", {"event_type": "ball", "payload": {"bat_runs": 1}})
+        self.assertEqual(code, 403)
+        code, _ = dev_c.request("POST", f"/api/matches/{mid}/events", {"event_type": "ball", "payload": {"bat_runs": 1}})
+        self.assertEqual(code, 403)
+
+    def test_demo_match_and_pin_rotation(self):
+        client = APIClient(self.base_url)
+        code, demo = client.request("POST", "/api/matches/demo", {})
+        self.assertEqual(code, 201)
+        mid = demo["match"]["id"]
+        self.assertEqual(demo["demo_pin"], "1234")
+        self.assertGreater(demo["match"]["innings"][0]["runs"], 0)
+        # Rotate PIN
+        code, _ = client.request("POST", f"/api/matches/{mid}/pin", {"pin": "9876"})
+        self.assertEqual(code, 200)
+        other = APIClient(self.base_url)
+        code, _ = other.request("POST", "/api/auth/pin-login", {"match_code": demo["match"]["match_code"], "pin": "1234"})
+        self.assertEqual(code, 401)
+        code, _ = other.request("POST", "/api/auth/pin-login", {"match_code": demo["match"]["match_code"], "pin": "9876"})
+        self.assertEqual(code, 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

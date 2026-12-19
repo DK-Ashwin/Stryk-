@@ -1,0 +1,2034 @@
+(() => {
+  "use strict";
+
+  const state = {
+    route: "home", // home | new | match | handoff
+    matches: [],
+    match: null,
+    isUmpire: false,
+    session: null,
+    revokedReason: null,
+    activeDeviceCount: 0,
+    publicUrl: "",
+    activeTab: "live", // live | scorecard | overs | commentary
+    sseStatus: "idle", // idle | live | reconnecting
+    sse: null,
+    handoffToken: null,
+    handoffPreview: null,
+    serverInfo: null,
+    battery: null, // { level, charging }
+    theme: localStorage.getItem("stryk_theme") || "light",
+    busy: false,
+    modalCleanup: null,
+  };
+
+  document.documentElement.setAttribute("data-theme", state.theme);
+
+  const $app = document.getElementById("app");
+  const $modalRoot = document.getElementById("modal-root");
+  const $toastRoot = document.getElementById("toast-root");
+
+  // --- Utilities ---
+  function esc(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function toast(msg, kind = "info") {
+    const el = document.createElement("div");
+    el.className = `toast ${kind}`;
+    el.textContent = msg;
+    $toastRoot.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transition = "opacity 0.2s ease";
+      setTimeout(() => el.remove(), 220);
+    }, 3200);
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        ...(opts.headers || {}),
+      },
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `Request failed (${res.status})`);
+      err.status = res.status;
+      err.code = data.code;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function copyText(text, label = "Link copied!") {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => toast(label, "success"),
+        () => fallbackCopy(text, label)
+      );
+    } else {
+      fallbackCopy(text, label);
+    }
+  }
+
+  function fallbackCopy(text, label) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand("copy");
+      toast(label, "success");
+    } catch {
+      toast("Could not copy — please select and copy manually.", "error");
+    }
+    ta.remove();
+  }
+
+  function toggleTheme() {
+    state.theme = state.theme === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", state.theme);
+    localStorage.setItem("stryk_theme", state.theme);
+    render();
+  }
+
+  function formatRelTime(iso) {
+    if (!iso) return "";
+    const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+    if (diff < 60) return "just now";
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return new Date(iso).toLocaleDateString();
+  }
+
+  function formatExpiry(iso) {
+    if (!iso) return "Never expires";
+    const ms = new Date(iso).getTime() - Date.now();
+    if (ms <= 0) return "Expired";
+    const mins = Math.ceil(ms / 60000);
+    if (mins < 60) return `Expires in ${mins}m`;
+    const hrs = Math.ceil(mins / 60);
+    return `Expires in ${hrs}h`;
+  }
+
+  function ballPillClass(b) {
+    if (b.is_wicket) return "wicket";
+    if (b.extra_type) return "extra";
+    if (b.bat_runs === 6) return "six";
+    if (b.bat_runs === 4) return "four";
+    if (b.bat_runs === 0) return "dot";
+    return "";
+  }
+
+  function statusBadgeHtml(status) {
+    if (status === "live") {
+      return `<span class="badge badge-live"><span class="pulse-dot"></span>Live</span>`;
+    }
+    if (status === "innings_break") {
+      return `<span class="badge badge-break">Innings Break</span>`;
+    }
+    if (status === "completed") {
+      return `<span class="badge badge-done">Completed</span>`;
+    }
+    return `<span class="badge badge-spectator">${esc(status)}</span>`;
+  }
+
+  // --- Icons ---
+  const icons = {
+    ball: `<svg width="20" height="20" viewBox="0 0 64 64" fill="none"><circle cx="32" cy="32" r="21" fill="#DC2626"/><path d="M19 16c10 13 16 19 26 32" stroke="#FEF2F2" stroke-width="4" stroke-dasharray="5 4" stroke-linecap="round"/></svg>`,
+    share: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`,
+    lock: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+    shield: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
+    eye: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
+    qr: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v3M14 20h7"/></svg>`,
+    undo: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`,
+    swap: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3l4 4-4 4"/><path d="M20 7H4"/><path d="M8 21l-4-4 4-4"/><path d="M4 17h16"/></svg>`,
+    sun: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`,
+    moon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
+    battery: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="6" width="18" height="12" rx="2"/><line x1="23" y1="13" x2="23" y2="11"/></svg>`,
+    plus: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+    copy: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    close: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+  };
+
+  // --- Battery Status API (Optional enhancement for umpires on phones) ---
+  if (navigator.getBattery) {
+    navigator.getBattery().then((bat) => {
+      const update = () => {
+        state.battery = { level: Math.round(bat.level * 100), charging: bat.charging };
+        if (state.route === "match" && state.isUmpire) render();
+      };
+      update();
+      bat.addEventListener("levelchange", update);
+      bat.addEventListener("chargingchange", update);
+    }).catch(() => {});
+  }
+
+  // --- SSE Real-Time Sync ---
+  function closeSSE() {
+    if (state.sse) {
+      state.sse.close();
+      state.sse = null;
+    }
+    state.sseStatus = "idle";
+  }
+
+  function connectSSE(matchId) {
+    closeSSE();
+    state.sseStatus = "reconnecting";
+    const es = new EventSource(`/api/matches/${encodeURIComponent(matchId)}/stream`);
+    state.sse = es;
+
+    es.onopen = () => {
+      state.sseStatus = "live";
+      updateSseChip();
+    };
+
+    es.addEventListener("update", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (state.match && state.match.id === matchId && data.state) {
+          state.match = data.state;
+          if (typeof data.active_device_count === "number") {
+            state.activeDeviceCount = data.active_device_count;
+          }
+          state.sseStatus = "live";
+          render();
+        }
+      } catch {}
+    });
+
+    es.addEventListener("control_transferred", () => {
+      if (state.match && state.match.id === matchId) {
+        // Re-fetch match to verify if THIS session is still the active umpire
+        refreshMatch(matchId).then(() => {
+          if (!state.isUmpire && state.revokedReason === "transferred") {
+            toast("Scoring control was transferred to another device.", "error");
+          }
+        });
+      }
+    });
+
+    es.addEventListener("session_revoked", () => {
+      if (state.match && state.match.id === matchId) {
+        refreshMatch(matchId);
+      }
+    });
+
+    es.onerror = () => {
+      state.sseStatus = "reconnecting";
+      updateSseChip();
+    };
+  }
+
+  function updateSseChip() {
+    const el = document.getElementById("sse-chip");
+    if (!el) return;
+    if (state.sseStatus === "live") {
+      el.innerHTML = `<span class="pulse-dot"></span>Synced`;
+      el.style.color = "var(--emerald-text)";
+    } else {
+      el.innerHTML = `Reconnecting…`;
+      el.style.color = "var(--amber-text)";
+    }
+  }
+
+  // --- Routing ---
+  async function navigate(path, push = true) {
+    closeModal();
+    if (push) window.history.pushState(null, "", path);
+
+    if (path === "/" || path === "") {
+      closeSSE();
+      state.route = "home";
+      state.match = null;
+      render();
+      await loadMatches();
+      return;
+    }
+
+    if (path === "/new") {
+      closeSSE();
+      state.route = "new";
+      render();
+      return;
+    }
+
+    const mHandoff = path.match(/^\/handoff\/([^/]+)$/);
+    if (mHandoff) {
+      closeSSE();
+      const token = decodeURIComponent(mHandoff[1]);
+      // Immediately strip the secret token from the browser address bar!
+      window.history.replaceState(null, "", "/handoff");
+      state.route = "handoff";
+      state.handoffToken = token;
+      state.handoffPreview = null;
+      render();
+      await loadHandoffPreview(token);
+      return;
+    }
+
+    if (path === "/handoff") {
+      state.route = "handoff";
+      render();
+      return;
+    }
+
+    const mMatch = path.match(/^\/match\/([^/]+)$/);
+    if (mMatch) {
+      const matchId = decodeURIComponent(mMatch[1]);
+      state.route = "match";
+      state.activeTab = "live";
+      state.match = null;
+      render();
+      await refreshMatch(matchId);
+      if (state.match) connectSSE(matchId);
+      return;
+    }
+
+    navigate("/", false);
+  }
+
+  window.addEventListener("popstate", () => navigate(window.location.pathname, false));
+
+  // --- Data Loading ---
+  async function loadServerInfo() {
+    try {
+      state.serverInfo = await api("/api/info");
+    } catch {}
+  }
+
+  async function loadMatches() {
+    try {
+      const data = await api("/api/matches");
+      state.matches = data.matches || [];
+      if (state.route === "home") render();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function refreshMatch(matchId) {
+    try {
+      const data = await api(`/api/matches/${encodeURIComponent(matchId)}`);
+      state.match = data.match;
+      state.isUmpire = Boolean(data.is_umpire);
+      state.session = data.session || null;
+      state.revokedReason = data.revoked_reason || null;
+      state.activeDeviceCount = data.active_device_count || 0;
+      state.publicUrl = data.public_url || `${window.location.origin}/match/${matchId}`;
+      if (state.route === "match") render();
+    } catch (err) {
+      toast(err.message, "error");
+      if (err.status === 404) navigate("/");
+    }
+  }
+
+  async function loadHandoffPreview(token) {
+    try {
+      state.handoffPreview = await api(`/api/handoff/preview?token=${encodeURIComponent(token)}`);
+    } catch (err) {
+      state.handoffPreview = { valid: false, reason: err.message };
+    }
+    render();
+  }
+
+  async function sendEvent(eventType, payload = {}) {
+    if (!state.match || state.busy) return null;
+    state.busy = true;
+    try {
+      const data = await api(`/api/matches/${encodeURIComponent(state.match.id)}/events`, {
+        method: "POST",
+        body: JSON.stringify({
+          event_type: eventType,
+          payload,
+          expected_version: state.match.version,
+        }),
+      });
+      state.match = data.match;
+      state.activeDeviceCount = data.active_device_count;
+      state.busy = false;
+      render();
+      return data.match;
+    } catch (err) {
+      state.busy = false;
+      if (err.code === "CONTROL_TRANSFERRED") {
+        state.isUmpire = false;
+        state.revokedReason = "transferred";
+        render();
+      } else if (err.code === "VERSION_CONFLICT" && err.data && err.data.match) {
+        state.match = err.data.match;
+        render();
+      }
+      toast(err.message, "error");
+      return null;
+    }
+  }
+
+  async function undoLast() {
+    if (!state.match || state.busy) return;
+    state.busy = true;
+    try {
+      const data = await api(`/api/matches/${encodeURIComponent(state.match.id)}/undo`, {
+        method: "POST",
+        body: JSON.stringify({ expected_version: state.match.version }),
+      });
+      state.match = data.match;
+      state.busy = false;
+      toast("Last action undone", "success");
+      render();
+    } catch (err) {
+      state.busy = false;
+      if (err.code === "CONTROL_TRANSFERRED") {
+        state.isUmpire = false;
+        state.revokedReason = "transferred";
+        render();
+      }
+      toast(err.message, "error");
+    }
+  }
+
+  // --- Modals ---
+  function openModal(title, bodyHtml, footerHtml = "", onBind = null) {
+    closeModal();
+    $modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+          <div class="modal-header">
+            <h3>${esc(title)}</h3>
+            <button class="btn btn-ghost btn-icon" id="modal-close" aria-label="Close">${icons.close}</button>
+          </div>
+          <div class="modal-body">${bodyHtml}</div>
+          ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ""}
+        </div>
+      </div>
+    `;
+    document.getElementById("modal-close").onclick = closeModal;
+    document.getElementById("modal-backdrop").onclick = (e) => {
+      if (e.target.id === "modal-backdrop") closeModal();
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") closeModal();
+    };
+    document.addEventListener("keydown", onKey);
+    state.modalCleanup = () => document.removeEventListener("keydown", onKey);
+    if (onBind) onBind();
+  }
+
+  function closeModal() {
+    if (state.modalCleanup) {
+      state.modalCleanup();
+      state.modalCleanup = null;
+    }
+    $modalRoot.innerHTML = "";
+  }
+
+  // --- PIN Unlock Modal ---
+  function openPinModal(prefillCode = "") {
+    const html = `
+      <div class="info-note mb-2">
+        Use your Match Code and Umpire PIN to unlock scoring on this device — helpful if your previous phone battery died before sharing a handoff link.
+      </div>
+      <form id="pin-login-form" class="form-grid" style="grid-template-columns:1fr;">
+        <div class="field">
+          <label for="pin-code">Match Code</label>
+          <input id="pin-code" class="input mono" placeholder="STRYK-4829" value="${esc(prefillCode)}" required autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="pin-val">Umpire PIN</label>
+          <input id="pin-val" class="input mono" type="password" inputmode="numeric" pattern="[0-9]{4,8}" placeholder="4–8 digit PIN" required />
+        </div>
+        <div class="field">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input id="pin-takeover" type="checkbox" checked />
+            <span>Revoke other active devices (Single-umpire takeover)</span>
+          </label>
+          <span class="hint">Recommended so an old device can't accidentally double-score.</span>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block mt-1">${icons.lock} Unlock Umpire Console</button>
+      </form>
+    `;
+    openModal("Unlock as Umpire", html, "", () => {
+      document.getElementById("pin-login-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const match_code = document.getElementById("pin-code").value.trim();
+        const pin = document.getElementById("pin-val").value.trim();
+        const takeover = document.getElementById("pin-takeover").checked;
+        try {
+          const data = await api("/api/auth/pin-login", {
+            method: "POST",
+            body: JSON.stringify({ match_code, pin, takeover }),
+          });
+          closeModal();
+          state.match = data.match;
+          state.isUmpire = true;
+          state.session = data.session;
+          state.revokedReason = null;
+          state.activeDeviceCount = data.active_device_count;
+          state.publicUrl = data.public_url;
+          toast("Unlocked! You can score this match.", "success");
+          if (state.route !== "match" || !window.location.pathname.endsWith(data.match.id)) {
+            window.history.pushState(null, "", `/match/${data.match.id}`);
+            state.route = "match";
+            connectSSE(data.match.id);
+          }
+          render();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    });
+  }
+
+  // --- Handoff & Access Control Modal (Star Feature!) ---
+  function openHandoffModal(initialTab = "share") {
+    if (!state.match || !state.isUmpire) return;
+    const isLocalhost = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+    const lanUrl = state.serverInfo && state.serverInfo.lan_url;
+    const defaultOrigin = isLocalhost && lanUrl ? lanUrl : window.location.origin;
+
+    let currentTab = initialTab;
+    let generated = null;
+
+    const renderBody = async () => {
+      const tabBar = `
+        <div class="tabs" style="margin-bottom:14px;">
+          <button class="tab-btn ${currentTab === "share" ? "active" : ""}" id="ho-tab-share">Transfer / Share Link</button>
+          <button class="tab-btn ${currentTab === "access" ? "active" : ""}" id="ho-tab-access">Devices (${state.activeDeviceCount})</button>
+        </div>
+      `;
+
+      if (currentTab === "share") {
+        const lanWarning = isLocalhost && lanUrl
+          ? `<div class="warn-note mb-2">
+              <strong>On local Wi-Fi?</strong> We've set the link to <span class="mono">${esc(lanUrl)}</span> so another phone on the same Wi-Fi can open/scan it directly.
+             </div>`
+          : "";
+
+        const content = `
+          ${tabBar}
+          <p class="small muted" style="margin:0 0 12px;">
+            Battery running low? Generate a special continuation link or QR code to pick up scoring from ball <strong>${esc(activeInnings().overs_display)}</strong> on another device.
+          </p>
+          ${lanWarning}
+          <div class="form-grid" style="grid-template-columns:1fr;gap:11px;">
+            <div class="field">
+              <label>Access Mode</label>
+              <div class="segmented" id="ho-mode-seg">
+                <button type="button" class="seg-btn active" data-mode="takeover">One-Time Takeover</button>
+                <button type="button" class="seg-btn" data-mode="shared">Co-Umpire Shared</button>
+              </div>
+              <span class="hint" id="ho-mode-hint">Burns after first use & locks out this device so two phones can't double-score.</span>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="ho-exp">Link Expiry</label>
+                <select id="ho-exp" class="select">
+                  <option value="15">15 minutes</option>
+                  <option value="60" selected>1 hour</option>
+                  <option value="360">6 hours</option>
+                  <option value="1440">24 hours</option>
+                  <option value="0">Never (until revoked)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ho-label">Device Label (optional)</label>
+                <input id="ho-label" class="input" placeholder="e.g. Backup phone" />
+              </div>
+            </div>
+            <button class="btn btn-primary btn-block" id="ho-generate">${icons.qr} Generate Handoff Link & QR</button>
+          </div>
+          <div id="ho-result"></div>
+          <div class="divider"></div>
+          <div class="field">
+            <label>Public Read-Only Spectator Link (safe for group chats)</label>
+            <div class="link-copy-row">
+              <input class="input" readonly value="${esc(defaultOrigin + "/match/" + state.match.id)}" id="pub-link-input" />
+              <button class="btn" id="copy-pub-btn">${icons.copy} Copy</button>
+            </div>
+            <span class="hint">Spectators can watch live scores & scorecards only — zero edit access.</span>
+          </div>
+        `;
+        openModal("Umpire Handoff & Sharing", content, "", () => bindShare(defaultOrigin));
+      } else {
+        openModal("Umpire Handoff & Sharing", `${tabBar}<div class="empty-state small">Loading active devices & links…</div>`, "", bindTabs);
+        try {
+          const info = await api(`/api/matches/${encodeURIComponent(state.match.id)}/sessions`);
+          const sessHtml = info.sessions.map((s) => `
+            <div class="list-item">
+              <div>
+                <strong>${esc(s.device_label)}</strong>
+                ${s.is_current ? `<span class="badge badge-umpire" style="margin-left:6px;">This device</span>` : ""}
+                <div class="small muted">Active ${formatRelTime(s.last_seen_at)}</div>
+              </div>
+              ${s.is_current ? "" : `<button class="btn btn-danger btn-sm" data-revoke-sess="${esc(s.id)}">Revoke</button>`}
+            </div>
+          `).join("") || `<div class="small muted">No active sessions.</div>`;
+
+          const linksHtml = info.handoff_links.map((ln) => `
+            <div class="list-item">
+              <div>
+                <strong>${ln.mode === "takeover" ? "One-Time Takeover" : "Co-Umpire Shared"}</strong>
+                ${ln.label ? ` · ${esc(ln.label)}` : ""}
+                <div class="small muted">
+                  Status: <strong>${esc(ln.status)}</strong> · ${formatExpiry(ln.expires_at)}
+                </div>
+              </div>
+              ${ln.status === "active" ? `<button class="btn btn-danger btn-sm" data-revoke-link="${esc(ln.id)}">Revoke</button>` : ""}
+            </div>
+          `).join("") || `<div class="small muted">No handoff links created yet.</div>`;
+
+          const html = `
+            ${tabBar}
+            <div class="mb-2">
+              <div class="small" style="font-weight:750;margin-bottom:8px;">Active Umpire Devices</div>
+              ${sessHtml}
+            </div>
+            <div class="mb-2">
+              <div class="small" style="font-weight:750;margin-bottom:8px;">Handoff Links History</div>
+              ${linksHtml}
+            </div>
+            <div class="divider"></div>
+            <div class="field mb-2">
+              <label for="new-pin-input">Change Umpire PIN</label>
+              <div class="link-copy-row">
+                <input id="new-pin-input" class="input mono" type="password" inputmode="numeric" placeholder="New 4–8 digit PIN" />
+                <button class="btn" id="update-pin-btn">Update PIN</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-sm" id="logout-device-btn">Sign Out This Device</button>
+              <button class="btn btn-danger btn-sm" id="delete-match-btn">Delete Match</button>
+            </div>
+          `;
+          openModal("Umpire Handoff & Sharing", html, "", () => {
+            bindTabs();
+            document.querySelectorAll("[data-revoke-sess]").forEach((btn) => {
+              btn.onclick = async () => {
+                await api(`/api/matches/${state.match.id}/sessions/${btn.dataset.revokeSess}`, { method: "DELETE" });
+                toast("Device revoked", "success");
+                state.activeDeviceCount = Math.max(1, state.activeDeviceCount - 1);
+                renderBody();
+              };
+            });
+            document.querySelectorAll("[data-revoke-link]").forEach((btn) => {
+              btn.onclick = async () => {
+                await api(`/api/matches/${state.match.id}/handoff/${btn.dataset.revokeLink}`, { method: "DELETE" });
+                toast("Handoff link revoked", "success");
+                renderBody();
+              };
+            });
+            document.getElementById("update-pin-btn").onclick = async () => {
+              const pin = document.getElementById("new-pin-input").value.trim();
+              try {
+                await api(`/api/matches/${state.match.id}/pin`, {
+                  method: "POST",
+                  body: JSON.stringify({ pin }),
+                });
+                document.getElementById("new-pin-input").value = "";
+                toast("Umpire PIN updated", "success");
+              } catch (err) {
+                toast(err.message, "error");
+              }
+            };
+            document.getElementById("logout-device-btn").onclick = async () => {
+              await api(`/api/matches/${state.match.id}/logout`, { method: "POST" });
+              closeModal();
+              state.isUmpire = false;
+              state.session = null;
+              toast("Signed out. Match is now read-only on this device.");
+              render();
+            };
+            document.getElementById("delete-match-btn").onclick = async () => {
+              if (!confirm("Delete this match and all ball-by-ball records permanently?")) return;
+              await api(`/api/matches/${state.match.id}`, { method: "DELETE" });
+              closeModal();
+              toast("Match deleted");
+              navigate("/");
+            };
+          });
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      }
+    };
+
+    const bindTabs = () => {
+      const s = document.getElementById("ho-tab-share");
+      const a = document.getElementById("ho-tab-access");
+      if (s) s.onclick = () => { currentTab = "share"; renderBody(); };
+      if (a) a.onclick = () => { currentTab = "access"; renderBody(); };
+    };
+
+    const bindShare = (origin) => {
+      bindTabs();
+      let mode = "takeover";
+      const hint = document.getElementById("ho-mode-hint");
+      document.querySelectorAll("#ho-mode-seg .seg-btn").forEach((btn) => {
+        btn.onclick = () => {
+          mode = btn.dataset.mode;
+          document.querySelectorAll("#ho-mode-seg .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+          hint.textContent = mode === "takeover"
+            ? "Burns after first use & locks out this device so two phones can't double-score."
+            : "Keeps both devices active as co-umpires until expired or manually revoked.";
+        };
+      });
+
+      document.getElementById("copy-pub-btn").onclick = () => {
+        copyText(document.getElementById("pub-link-input").value, "Spectator link copied!");
+      };
+
+      const renderGenerated = (res) => {
+        const resultEl = document.getElementById("ho-result");
+        if (!resultEl) return;
+        const canNativeShare = !!navigator.share;
+        resultEl.innerHTML = `
+          <div class="qr-box">
+            ${res.qr_svg}
+            <div class="small muted">Scan with the backup device's camera</div>
+          </div>
+          <div class="field">
+            <label>Secret Umpire Continuation Link (${res.mode === "takeover" ? "One-Time Takeover" : "Co-Umpire"})</label>
+            <div class="link-copy-row">
+              <input class="input" readonly value="${esc(res.url)}" id="ho-secret-url" />
+              <button class="btn btn-primary" id="copy-ho-btn">${icons.copy} Copy</button>
+            </div>
+            <span class="hint">${formatExpiry(res.expires_at)} · Do NOT post this in spectator group chats!</span>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+            ${canNativeShare ? `<button class="btn btn-primary btn-block" id="native-share-btn">${icons.share} Share via WhatsApp / SMS / Apps</button>` : ""}
+          </div>
+        `;
+        document.getElementById("copy-ho-btn").onclick = () => copyText(res.url, "Umpire handoff link copied!");
+        const nativeBtn = document.getElementById("native-share-btn");
+        if (nativeBtn) {
+          nativeBtn.onclick = () => {
+            navigator.share({
+              title: `Stryk Umpire Handoff — ${state.match.team_a} vs ${state.match.team_b}`,
+              text: `Continue umpiring ${state.match.team_a} vs ${state.match.team_b} (${activeInnings().runs}/${activeInnings().wickets} in ${activeInnings().overs_display} ov):`,
+              url: res.url,
+            }).catch(() => {});
+          };
+        }
+      };
+
+      if (generated) renderGenerated(generated);
+
+      document.getElementById("ho-generate").onclick = async () => {
+        const exp = Number(document.getElementById("ho-exp").value);
+        const label = document.getElementById("ho-label").value.trim();
+        try {
+          generated = await api(`/api/matches/${encodeURIComponent(state.match.id)}/handoff`, {
+            method: "POST",
+            body: JSON.stringify({
+              mode,
+              expires_minutes: exp || null,
+              label,
+              base_origin: origin,
+            }),
+          });
+          renderGenerated(generated);
+          toast("Special handoff link ready!", "success");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    };
+
+    renderBody();
+  }
+
+  // --- Scoring Helpers & Modals ---
+  function activeInnings() {
+    if (!state.match) return null;
+    return state.match.innings[state.match.current_innings_index];
+  }
+
+  function squadForTeam(teamName) {
+    if (!state.match) return [];
+    return teamName === state.match.team_a ? state.match.squad_a : state.match.squad_b;
+  }
+
+  function availableBatters(inn) {
+    const squad = squadForTeam(inn.batting_team);
+    const out = new Set(inn.batters_list.filter((b) => b.is_out).map((b) => b.name.toLowerCase()));
+    const onPitch = new Set([inn.striker, inn.non_striker].filter(Boolean).map((n) => n.toLowerCase()));
+    return squad.filter((n) => !out.has(n.toLowerCase()) && !onPitch.has(n.toLowerCase()));
+  }
+
+  function availableBowlers(inn) {
+    const squad = squadForTeam(inn.bowling_team);
+    const prev = inn.last_bowler && inn.needs_new_bowler ? inn.last_bowler.toLowerCase() : null;
+    return squad.filter((n) => !prev || n.toLowerCase() !== prev);
+  }
+
+  function openSetOpenersModal(isSecondInnings = false) {
+    const inn = activeInnings();
+    const battingTeam = isSecondInnings ? inn.bowling_team : inn.batting_team;
+    const bowlingTeam = isSecondInnings ? inn.batting_team : inn.bowling_team;
+    const batSquad = squadForTeam(battingTeam);
+    const bowlSquad = squadForTeam(bowlingTeam);
+    const title = isSecondInnings ? `Start 2nd Innings — ${battingTeam}` : `Set Opening Players — ${battingTeam}`;
+
+    const html = `
+      ${isSecondInnings ? `<div class="info-note mb-2"><strong>Target: ${inn.runs + 1} runs</strong> in ${state.match.overs} overs</div>` : ""}
+      <form id="openers-form" class="form-grid" style="grid-template-columns:1fr;">
+        <div class="field">
+          <label for="op-s">Striker (${esc(battingTeam)})</label>
+          <input id="op-s" class="input" list="dl-bat" placeholder="Enter striker name" required value="${!isSecondInnings && inn.striker ? esc(inn.striker) : ""}" />
+        </div>
+        <div class="field">
+          <label for="op-ns">Non-Striker (${esc(battingTeam)})</label>
+          <input id="op-ns" class="input" list="dl-bat" placeholder="Enter non-striker name" required value="${!isSecondInnings && inn.non_striker ? esc(inn.non_striker) : ""}" />
+        </div>
+        <div class="field">
+          <label for="op-bw">Opening Bowler (${esc(bowlingTeam)})</label>
+          <input id="op-bw" class="input" list="dl-bowl" placeholder="Enter bowler name" required value="${!isSecondInnings && inn.current_bowler ? esc(inn.current_bowler) : ""}" />
+        </div>
+        <datalist id="dl-bat">${batSquad.map((p) => `<option value="${esc(p)}">`).join("")}</datalist>
+        <datalist id="dl-bowl">${bowlSquad.map((p) => `<option value="${esc(p)}">`).join("")}</datalist>
+        <button type="submit" class="btn btn-primary btn-lg btn-block mt-1">${isSecondInnings ? "Start 2nd Innings" : "Save Players & Start"}</button>
+      </form>
+    `;
+    openModal(title, html, "", () => {
+      document.getElementById("openers-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const res = await sendEvent(isSecondInnings ? "start_innings" : "update_openers", {
+          striker: document.getElementById("op-s").value.trim(),
+          non_striker: document.getElementById("op-ns").value.trim(),
+          bowler: document.getElementById("op-bw").value.trim(),
+        });
+        if (res) closeModal();
+      };
+    });
+  }
+
+  function openBowlerModal() {
+    const inn = activeInnings();
+    const candidates = availableBowlers(inn);
+    const html = `
+      ${inn.needs_new_bowler ? `<div class="info-note mb-2">Over complete! Pick the next bowler${inn.last_bowler ? ` (cannot be ${esc(inn.last_bowler)})` : ""}.</div>` : ""}
+      <form id="bowler-form">
+        <div class="field">
+          <label for="bw-name">Bowler Name (${esc(inn.bowling_team)})</label>
+          <input id="bw-name" class="input" placeholder="Type or tap below" required autocomplete="off" />
+          ${candidates.length ? `<div class="quick-chips">${candidates.map((n) => `<button type="button" class="chip" data-pick="${esc(n)}">${esc(n)}</button>`).join("")}</div>` : ""}
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block mt-3">Confirm Bowler</button>
+      </form>
+    `;
+    openModal("Select Bowler", html, "", () => {
+      const inp = document.getElementById("bw-name");
+      document.querySelectorAll("[data-pick]").forEach((ch) => {
+        ch.onclick = () => { inp.value = ch.dataset.pick; };
+      });
+      document.getElementById("bowler-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const res = await sendEvent("set_bowler", { bowler: inp.value.trim() });
+        if (res) closeModal();
+      };
+    });
+  }
+
+  function openBatterModal(slot = "auto") {
+    const inn = activeInnings();
+    const candidates = availableBatters(inn);
+    const html = `
+      <form id="batter-form">
+        <div class="field">
+          <label for="bt-name">Incoming Batter (${esc(inn.batting_team)})</label>
+          <input id="bt-name" class="input" placeholder="Type or tap below" required autocomplete="off" />
+          ${candidates.length ? `<div class="quick-chips">${candidates.map((n) => `<button type="button" class="chip" data-pick="${esc(n)}">${esc(n)}</button>`).join("")}</div>` : ""}
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block mt-3">Send Batter to Crease</button>
+      </form>
+    `;
+    openModal("Select Incoming Batter", html, "", () => {
+      const inp = document.getElementById("bt-name");
+      document.querySelectorAll("[data-pick]").forEach((ch) => {
+        ch.onclick = () => { inp.value = ch.dataset.pick; };
+      });
+      document.getElementById("batter-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const res = await sendEvent("set_batter", { batter: inp.value.trim(), slot });
+        if (res) closeModal();
+      };
+    });
+  }
+
+  function openExtraModal(extraType) {
+    const names = {
+      wide: "Wide (+1 extra)",
+      no_ball: "No Ball (+1 extra & Free Hit)",
+      bye: "Byes (legal ball)",
+      leg_bye: "Leg Byes (legal ball)",
+    };
+    const isNb = extraType === "no_ball";
+    const isWide = extraType === "wide";
+    const html = `
+      <form id="extra-form">
+        <div class="field mb-2">
+          <label>${isNb ? "Runs off the bat (in addition to +1 Nb)" : isWide ? "Additional runs run (in addition to +1 Wd)" : "Number of runs"}</label>
+          <div class="quick-chips" id="ex-run-chips">
+            ${(isNb || isWide ? [0, 1, 2, 3, 4, 6] : [1, 2, 3, 4]).map((r, i) => `
+              <button type="button" class="btn ${i === 0 ? "btn-primary" : ""}" data-r="${r}" style="min-width:52px;">${r}</button>
+            `).join("")}
+          </div>
+        </div>
+        ${isNb ? `
+          <div class="field mb-2">
+            <label for="ex-byes">Extra Byes / Leg Byes (optional)</label>
+            <input id="ex-byes" class="input" type="number" min="0" max="6" value="0" />
+          </div>
+        ` : ""}
+        <button type="submit" class="btn btn-primary btn-lg btn-block mt-2">Record ${esc(names[extraType])}</button>
+      </form>
+    `;
+    openModal(names[extraType], html, "", () => {
+      let chosen = isNb || isWide ? 0 : 1;
+      document.querySelectorAll("#ex-run-chips [data-r]").forEach((btn) => {
+        btn.onclick = () => {
+          chosen = Number(btn.dataset.r);
+          document.querySelectorAll("#ex-run-chips [data-r]").forEach((b) => b.classList.toggle("btn-primary", b === btn));
+        };
+      });
+      document.getElementById("extra-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const payload = { extra_type: extraType, bat_runs: 0, extra_runs: 0 };
+        if (isWide) payload.extra_runs = chosen;
+        else if (isNb) {
+          payload.bat_runs = chosen;
+          payload.extra_runs = Number(document.getElementById("ex-byes").value || 0);
+        } else {
+          payload.extra_runs = chosen;
+        }
+        const res = await sendEvent("ball", payload);
+        if (res) closeModal();
+      };
+    });
+  }
+
+  function openWicketModal() {
+    const inn = activeInnings();
+    const candidates = availableBatters(inn);
+    const bowlSquad = squadForTeam(inn.bowling_team);
+    const kinds = inn.free_hit
+      ? [["run_out", "Run Out (Free Hit)"]]
+      : [
+          ["caught", "Caught"],
+          ["bowled", "Bowled"],
+          ["lbw", "LBW"],
+          ["run_out", "Run Out"],
+          ["stumped", "Stumped"],
+          ["hit_wicket", "Hit Wicket"],
+          ["retired_out", "Retired Out"],
+        ];
+
+    const html = `
+      ${inn.free_hit ? `<div class="warn-note mb-2"><strong>Free Hit!</strong> Only a Run Out is allowed on this delivery.</div>` : ""}
+      <form id="wicket-form" class="form-grid" style="grid-template-columns:1fr;gap:12px;">
+        <div class="field">
+          <label for="wk-kind">Dismissal Type</label>
+          <select id="wk-kind" class="select">
+            ${kinds.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label for="wk-out">Who is Out?</label>
+          <select id="wk-out" class="select">
+            <option value="${esc(inn.striker)}">${esc(inn.striker)} (Striker)</option>
+            <option value="${esc(inn.non_striker)}">${esc(inn.non_striker)} (Non-Striker)</option>
+          </select>
+        </div>
+        <div class="field" id="wk-fielder-wrap">
+          <label for="wk-fielder">Fielder / Wicket-keeper (optional)</label>
+          <input id="wk-fielder" class="input" list="dl-fielders" placeholder="e.g. Noah Reid" />
+          <datalist id="dl-fielders">${bowlSquad.map((p) => `<option value="${esc(p)}">`).join("")}</datalist>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="wk-runs">Runs Completed</label>
+            <input id="wk-runs" class="input" type="number" min="0" max="6" value="0" />
+          </div>
+          <div class="field">
+            <label for="wk-extra">Delivery Type</label>
+            <select id="wk-extra" class="select">
+              <option value="">Legal ball</option>
+              <option value="wide">Wide</option>
+              <option value="no_ball">No Ball</option>
+              <option value="bye">Bye</option>
+              <option value="leg_bye">Leg Bye</option>
+            </select>
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;cursor:pointer;">
+          <input id="wk-crossed" type="checkbox" />
+          <span>Batters crossed before wicket (swap strike)</span>
+        </label>
+        ${inn.wickets + 1 < inn.max_wickets ? `
+          <div class="field">
+            <label for="wk-next">Incoming Batter (optional — can pick after)</label>
+            <input id="wk-next" class="input" placeholder="Enter next batter" autocomplete="off" />
+            ${candidates.length ? `<div class="quick-chips">${candidates.slice(0, 6).map((n) => `<button type="button" class="chip" data-next="${esc(n)}">${esc(n)}</button>`).join("")}</div>` : ""}
+          </div>
+        ` : `<div class="info-note">This will be the final wicket (All Out).</div>`}
+        <button type="submit" class="wicket-btn" style="margin:4px 0 0;">Record Wicket</button>
+      </form>
+    `;
+    openModal("Record Wicket", html, "", () => {
+      document.querySelectorAll("[data-next]").forEach((ch) => {
+        ch.onclick = () => { document.getElementById("wk-next").value = ch.dataset.next; };
+      });
+      const kindSel = document.getElementById("wk-kind");
+      const fielderWrap = document.getElementById("wk-fielder-wrap");
+      const syncFielder = () => {
+        const show = ["caught", "run_out", "stumped"].includes(kindSel.value);
+        fielderWrap.style.display = show ? "flex" : "none";
+      };
+      kindSel.onchange = syncFielder;
+      syncFielder();
+
+      document.getElementById("wicket-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const extraType = document.getElementById("wk-extra").value || null;
+        const runs = Number(document.getElementById("wk-runs").value || 0);
+        const payload = {
+          is_wicket: true,
+          wicket_kind: kindSel.value,
+          out_batter: document.getElementById("wk-out").value,
+          fielder: document.getElementById("wk-fielder").value.trim(),
+          extra_type: extraType,
+          bat_runs: extraType ? 0 : runs,
+          extra_runs: extraType ? runs : 0,
+          crossed: document.getElementById("wk-crossed").checked,
+          next_batter: document.getElementById("wk-next") ? document.getElementById("wk-next").value.trim() : "",
+        };
+        const res = await sendEvent("ball", payload);
+        if (res) closeModal();
+      };
+    });
+  }
+
+  function openMoreRunsModal() {
+    const html = `
+      <form id="more-runs-form" class="form-grid" style="grid-template-columns:1fr;gap:12px;">
+        <div class="field">
+          <label for="mr-val">Runs Scored</label>
+          <div class="quick-chips mb-1" id="mr-run-chips">
+            ${[5, 6, 7, 8].map((r, i) => `
+              <button type="button" class="btn ${i === 0 ? "btn-primary" : ""}" data-mr="${r}" style="min-width:52px;">${r}</button>
+            `).join("")}
+          </div>
+          <input id="mr-val" class="input" type="number" min="1" max="12" value="5" required />
+        </div>
+        <div class="field">
+          <label for="mr-reason">Reason for 5+ Runs</label>
+          <select id="mr-reason" class="select">
+            <option value="Overthrow" data-type="bat">Overthrow (bat runs)</option>
+            <option value="All-run" data-type="bat">All-run (ran between wickets)</option>
+            <option value="Boundary + overthrow" data-type="bat">Boundary + overthrow (bat runs)</option>
+            <option value="Penalty runs (helmet / equipment)" data-type="penalty">Penalty runs — hit helmet / equipment (extra)</option>
+            <option value="Fielding infringement" data-type="penalty">Penalty runs — fielding infringement / unfair play (extra)</option>
+            <option value="custom" data-type="bat">Other (enter custom reason)</option>
+          </select>
+          <span class="hint" id="mr-reason-hint">Credited to the striker and bowler on a legal ball.</span>
+        </div>
+        <div class="field" id="mr-custom-wrap" style="display:none;">
+          <label for="mr-custom">Custom Reason</label>
+          <input id="mr-custom" class="input" maxlength="60" placeholder="e.g. Ball stuck in fielder's gear, overthrow" />
+        </div>
+        <div class="field">
+          <label for="mr-note">Additional Details (optional)</label>
+          <input id="mr-note" class="input" maxlength="60" placeholder="e.g. 1 run + 4 overthrow to deep mid-wicket" />
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">Record Runs</button>
+      </form>
+    `;
+    openModal("Custom Runs (5+)", html, "", () => {
+      const valInp = document.getElementById("mr-val");
+      const reasonSel = document.getElementById("mr-reason");
+      const customWrap = document.getElementById("mr-custom-wrap");
+      const customInp = document.getElementById("mr-custom");
+      const noteInp = document.getElementById("mr-note");
+      const hintEl = document.getElementById("mr-reason-hint");
+
+      const syncChips = (v) => {
+        document.querySelectorAll("#mr-run-chips [data-mr]").forEach((b) => {
+          b.classList.toggle("btn-primary", Number(b.dataset.mr) === Number(v));
+        });
+      };
+
+      document.querySelectorAll("#mr-run-chips [data-mr]").forEach((btn) => {
+        btn.onclick = () => {
+          valInp.value = btn.dataset.mr;
+          syncChips(btn.dataset.mr);
+        };
+      });
+      valInp.oninput = () => syncChips(valInp.value);
+
+      const syncReason = () => {
+        const opt = reasonSel.options[reasonSel.selectedIndex];
+        const isCustom = reasonSel.value === "custom";
+        const isPenalty = opt && opt.dataset.type === "penalty";
+        customWrap.style.display = isCustom ? "flex" : "none";
+        if (isCustom) customInp.focus();
+        hintEl.textContent = isPenalty
+          ? "Credited to Extras (Penalty), not to the batter or bowler. Does not consume a legal ball."
+          : "Credited to the striker and bowler on a legal ball. Reason appears in commentary & ball history.";
+      };
+      reasonSel.onchange = syncReason;
+      syncReason();
+
+      document.getElementById("more-runs-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const runs = Number(valInp.value || 0);
+        const opt = reasonSel.options[reasonSel.selectedIndex];
+        const isPenalty = opt && opt.dataset.type === "penalty";
+        const baseReason = reasonSel.value === "custom" ? customInp.value.trim() : reasonSel.value;
+        const details = noteInp.value.trim();
+        const fullReason = [baseReason, details].filter(Boolean).join(" — ");
+        if (reasonSel.value === "custom" && !baseReason) {
+          toast("Please enter a custom reason.", "error");
+          customInp.focus();
+          return;
+        }
+        const payload = isPenalty
+          ? { extra_type: "penalty", bat_runs: 0, extra_runs: runs, run_reason: fullReason }
+          : { bat_runs: runs, run_reason: fullReason };
+        const res = await sendEvent("ball", payload);
+        if (res) closeModal();
+      };
+    });
+  }
+
+  function openAdjustOversModal() {
+    const inn = activeInnings();
+    const minOvers = Math.max(1, Math.ceil(inn.legal_balls / 6));
+    const html = `
+      <form id="overs-form">
+        <div class="field mb-2">
+          <label for="ov-val">Total Overs per Side (minimum ${minOvers})</label>
+          <input id="ov-val" class="input" type="number" min="${minOvers}" max="100" value="${state.match.overs}" required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">Update Overs</button>
+      </form>
+    `;
+    openModal("Adjust Match Overs", html, "", () => {
+      document.getElementById("overs-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const res = await sendEvent("update_overs", { overs: Number(document.getElementById("ov-val").value) });
+        if (res) closeModal();
+      };
+    });
+  }
+
+  function openAddPlayerModal() {
+    const m = state.match;
+    const html = `
+      <form id="add-player-form" class="form-grid" style="grid-template-columns:1fr;">
+        <div class="field">
+          <label for="ap-team">Team</label>
+          <select id="ap-team" class="select">
+            <option value="A">${esc(m.team_a)}</option>
+            <option value="B">${esc(m.team_b)}</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ap-name">Player Name</label>
+          <input id="ap-name" class="input" placeholder="e.g. R. Sharma" required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">Add Player</button>
+      </form>
+    `;
+    openModal("Add Player to Squad", html, "", () => {
+      document.getElementById("add-player-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const res = await sendEvent("add_player", {
+          team: document.getElementById("ap-team").value,
+          name: document.getElementById("ap-name").value.trim(),
+        });
+        if (res) {
+          toast("Player added to squad", "success");
+          closeModal();
+        }
+      };
+    });
+  }
+
+  // --- Views ---
+  function renderTopbar() {
+    return `
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="brand" id="nav-home" role="button" tabindex="0">
+            <div class="brand-mark">${icons.ball}</div>
+            <div>
+              <span>Stryk</span>
+              <span class="brand-sub">Umpire-Only Cricket Scoring</span>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            ${state.route !== "new" ? `<button class="btn btn-sm" id="nav-pin-unlock">${icons.lock} Resume with Code</button>` : ""}
+            <button class="btn btn-sm btn-primary" id="nav-new">${icons.plus} New Match</button>
+            <button class="btn btn-icon btn-ghost" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme">
+              ${state.theme === "light" ? icons.moon : icons.sun}
+            </button>
+          </div>
+        </div>
+      </header>
+    `;
+  }
+
+  function renderHome() {
+    const cards = state.matches.length
+      ? state.matches.map((m) => `
+          <div class="card match-card" data-open-match="${esc(m.id)}">
+            <div class="match-card-top">
+              <span class="match-card-title">${esc(m.title)}</span>
+              ${statusBadgeHtml(m.status)}
+            </div>
+            <div>
+              ${m.innings.map((inn) => `
+                <div class="match-team-row">
+                  <span class="match-team-name">${esc(inn.batting_team)}</span>
+                  <span class="tabular">
+                    <span class="match-team-score">${inn.runs}/${inn.wickets}</span>
+                    <span class="match-team-overs">(${esc(inn.overs)}/${inn.max_overs})</span>
+                  </span>
+                </div>
+              `).join("")}
+              ${m.innings.length === 1 ? `
+                <div class="match-team-row muted">
+                  <span class="match-team-name" style="font-weight:600;">${esc(m.innings[0].bowling_team)}</span>
+                  <span class="small">Yet to bat</span>
+                </div>
+              ` : ""}
+            </div>
+            <div class="match-card-foot">
+              <span class="mono" style="font-weight:700;">${esc(m.match_code)}</span>
+              <span>${m.result ? esc(m.result.summary) : `Updated ${formatRelTime(m.updated_at)}`}</span>
+            </div>
+          </div>
+        `).join("")
+      : `
+        <div class="card empty-state" style="grid-column:1 / -1;">
+          <p style="font-size:1.05rem;font-weight:700;color:var(--text);margin:0 0 6px;">No matches scored yet</p>
+          <p class="small" style="margin:0 0 16px;">Create your first match or load the live demo to test ball-by-ball scoring & device handoff.</p>
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <button class="btn btn-primary" id="empty-new">${icons.plus} Start New Match</button>
+            <button class="btn" id="empty-demo">Try Live Demo Match</button>
+          </div>
+        </div>
+      `;
+
+    return `
+      ${renderTopbar()}
+      <main class="container">
+        <section class="home-hero">
+          <div>
+            <span class="badge" style="background:rgba(255,255,255,0.16);color:#fff;">Built for real cricket grounds</span>
+            <h1>Score live. Only umpires edit. Switch devices in seconds.</h1>
+            <p>
+              Keep your scoreboard publicly viewable for everyone while locking every run, extra, and wicket to authorized umpire devices. Phone battery dying? Share a one-time continuation link or QR code to resume the exact ball on another device.
+            </p>
+            <div class="hero-ctas">
+              <button class="btn btn-hero btn-lg" id="hero-new">${icons.plus} Start New Match</button>
+              <button class="btn btn-hero-outline btn-lg" id="hero-demo">Load Live Demo</button>
+            </div>
+          </div>
+          <div class="hero-features">
+            <div class="hero-feat">
+              <div class="hero-feat-icon">${icons.shield}</div>
+              <div><strong>Umpire-Only Edit Lock</strong><span>Public spectator links are strictly read-only on the server.</span></div>
+            </div>
+            <div class="hero-feat">
+              <div class="hero-feat-icon">${icons.qr}</div>
+              <div><strong>Battery-Safe Handoff Link & QR</strong><span>One-time takeover burns on claim & blocks old devices from double-scoring.</span></div>
+            </div>
+            <div class="hero-feat">
+              <div class="hero-feat-icon">${icons.undo}</div>
+              <div><strong>Real-Time Sync & Instant Undo</strong><span>Event-sourced cricket engine with live Server-Sent Events updates.</span></div>
+            </div>
+          </div>
+        </section>
+
+        <div class="section-head">
+          <h2>Matches</h2>
+          <button class="btn btn-sm btn-ghost" id="refresh-matches">Refresh</button>
+        </div>
+        <div class="match-grid">${cards}</div>
+      </main>
+    `;
+  }
+
+  function renderNewMatch() {
+    return `
+      ${renderTopbar()}
+      <main class="container-narrow">
+        <div class="section-head">
+          <h2>Create New Match</h2>
+          <button class="btn btn-sm" id="back-home">Back</button>
+        </div>
+        <form class="card card-pad" id="create-match-form">
+          <div class="form-grid">
+            <div class="field">
+              <label for="m-teama">Team A</label>
+              <input id="m-teama" class="input" placeholder="e.g. Royal Strikers" required />
+            </div>
+            <div class="field">
+              <label for="m-teamb">Team B</label>
+              <input id="m-teamb" class="input" placeholder="e.g. Coastal Kings" required />
+            </div>
+            <div class="field">
+              <label for="m-overs">Overs per Side</label>
+              <input id="m-overs" class="input" type="number" min="1" max="100" value="10" required />
+            </div>
+            <div class="field">
+              <label for="m-players">Players per Side</label>
+              <input id="m-players" class="input" type="number" min="2" max="15" value="11" required />
+            </div>
+            <div class="field">
+              <label for="m-venue">Venue (optional)</label>
+              <input id="m-venue" class="input" placeholder="e.g. Central Oval" />
+            </div>
+            <div class="field">
+              <label for="m-pin">Umpire Recovery PIN (4–8 digits)</label>
+              <input id="m-pin" class="input mono" type="password" inputmode="numeric" pattern="[0-9]{4,8}" placeholder="e.g. 2468" required />
+              <span class="hint">Backup recovery if your phone dies before sharing a handoff link.</span>
+            </div>
+            <div class="field">
+              <label for="m-toss-winner">Toss Winner</label>
+              <select id="m-toss-winner" class="select">
+                <option value="A">Team A</option>
+                <option value="B">Team B</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="m-toss-dec">Toss Decision</label>
+              <select id="m-toss-dec" class="select">
+                <option value="bat">Bat first</option>
+                <option value="bowl">Bowl first</option>
+              </select>
+            </div>
+            <div class="field span-2">
+              <label for="m-title">Match Title (optional)</label>
+              <input id="m-title" class="input" placeholder="e.g. Sunday League Semi-Final" />
+            </div>
+            <div class="field">
+              <label for="m-squada">Team A Squad (optional, comma-separated)</label>
+              <textarea id="m-squada" class="textarea" rows="2" placeholder="Aarav, Rohan, Kabir..."></textarea>
+            </div>
+            <div class="field">
+              <label for="m-squadb">Team B Squad (optional, comma-separated)</label>
+              <textarea id="m-squadb" class="textarea" rows="2" placeholder="Liam, Arjun, Noah..."></textarea>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+          <div class="small" style="font-weight:750;margin-bottom:10px;">Opening Players (optional — you can set them on the pitch too)</div>
+          <div class="form-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));">
+            <div class="field">
+              <label for="m-striker">Striker</label>
+              <input id="m-striker" class="input" placeholder="Opening batter 1" />
+            </div>
+            <div class="field">
+              <label for="m-nonstriker">Non-Striker</label>
+              <input id="m-nonstriker" class="input" placeholder="Opening batter 2" />
+            </div>
+            <div class="field">
+              <label for="m-bowler">Opening Bowler</label>
+              <input id="m-bowler" class="input" placeholder="Opening bowler" />
+            </div>
+          </div>
+
+          <button type="submit" class="btn btn-primary btn-lg btn-block mt-3">Create Match & Open Umpire Console</button>
+        </form>
+      </main>
+    `;
+  }
+
+  function renderHandoffClaim() {
+    if (!state.handoffPreview) {
+      return `${renderTopbar()}<main class="container-narrow"><div class="card handoff-card"><div class="empty-state">Checking handoff link…</div></div></main>`;
+    }
+
+    const p = state.handoffPreview;
+    if (!p.valid) {
+      return `
+        ${renderTopbar()}
+        <main class="container-narrow">
+          <div class="card handoff-card">
+            <div class="handoff-icon" style="background:var(--red-soft);color:var(--red-text);">${icons.lock}</div>
+            <h2 style="margin:0 0 8px;">Handoff Link Unavailable</h2>
+            <p class="muted" style="margin:0 0 20px;">${esc(p.reason || "This link cannot be used.")}</p>
+            <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+              <button class="btn btn-primary" id="ho-open-pin">${icons.lock} Recover with Match Code & PIN</button>
+              <button class="btn" id="ho-go-home">Go Home</button>
+            </div>
+          </div>
+        </main>
+      `;
+    }
+
+    const m = p.match;
+    const isTakeover = p.mode === "takeover";
+    return `
+      ${renderTopbar()}
+      <main class="container-narrow">
+        <div class="card handoff-card">
+          <div class="handoff-icon">${icons.qr}</div>
+          <span class="badge ${isTakeover ? "badge-break" : "badge-umpire"}">${isTakeover ? "One-Time Takeover" : "Co-Umpire Shared Access"}</span>
+          <h2 style="margin:12px 0 6px;">Continue Scoring This Match</h2>
+          <p class="small muted" style="margin:0;">
+            ${isTakeover
+              ? "Tapping below transfers full umpire scoring control to this device and locks out the previous device."
+              : "Tapping below grants co-umpire scoring access on this device while keeping existing devices active."}
+          </p>
+
+          <div class="handoff-summary">
+            <div class="small muted" style="font-weight:700;margin-bottom:6px;">${esc(m.title)} · <span class="mono">${esc(m.match_code)}</span></div>
+            ${m.innings.map((inn) => `
+              <div class="match-team-row">
+                <span class="match-team-name">${esc(inn.batting_team)}</span>
+                <span class="tabular"><strong>${inn.runs}/${inn.wickets}</strong> <span class="muted small">(${esc(inn.overs)}/${inn.max_overs} ov)</span></span>
+              </div>
+            `).join("")}
+            <div class="small muted mt-1">${formatExpiry(p.expires_at)}</div>
+          </div>
+
+          <div class="field" style="text-align:left;margin-bottom:14px;">
+            <label for="claim-device-label">Label this device (optional)</label>
+            <input id="claim-device-label" class="input" placeholder="e.g. Umpire Phone #2" />
+          </div>
+
+          <button class="btn btn-primary btn-lg btn-block" id="claim-handoff-btn">
+            ${icons.shield} ${isTakeover ? "Take Over Scoring Now" : "Join as Co-Umpire"}
+          </button>
+          <button class="btn btn-ghost btn-sm mt-2" id="claim-watch-only">Watch read-only instead</button>
+        </div>
+      </main>
+    `;
+  }
+
+  function renderMatchPage() {
+    if (!state.match) {
+      return `${renderTopbar()}<main class="container"><div class="card empty-state">Loading match…</div></main>`;
+    }
+
+    const m = state.match;
+    const inn = activeInnings();
+    const firstInn = m.innings[0];
+    const showLowBattery = state.isUmpire && state.battery && !state.battery.charging && state.battery.level <= 25;
+
+    const statusStrip = state.isUmpire
+      ? `
+        <div class="status-strip status-strip-umpire">
+          <div class="status-left">
+            <span class="badge badge-umpire">${icons.shield} Umpire Active</span>
+            <span class="small" style="color:var(--emerald-text);">${state.activeDeviceCount} device${state.activeDeviceCount === 1 ? "" : "s"} authorized</span>
+            <span class="small" id="sse-chip" style="display:inline-flex;align-items:center;gap:5px;">
+              ${state.sseStatus === "live" ? `<span class="pulse-dot"></span>Synced` : "Connecting…"}
+            </span>
+            ${showLowBattery ? `
+              <button class="badge badge-warn" style="border:none;cursor:pointer;" id="low-bat-handoff">
+                ${icons.battery} Battery ${state.battery.level}% — Hand Off Now
+              </button>
+            ` : ""}
+          </div>
+          <div class="status-right">
+            <button class="btn btn-primary btn-sm" id="open-handoff-btn">${icons.share} Hand Off / Share Link</button>
+          </div>
+        </div>
+      `
+      : state.revokedReason === "transferred"
+      ? `
+        <div class="status-strip status-strip-transferred">
+          <div class="status-left">
+            <span class="badge badge-live">${icons.lock} Control Transferred</span>
+            <span class="small">Scoring was handed off to another device. This screen is now read-only.</span>
+          </div>
+          <div class="status-right">
+            <button class="btn btn-sm" id="unlock-umpire-btn">${icons.lock} Re-claim with PIN</button>
+          </div>
+        </div>
+      `
+      : `
+        <div class="status-strip">
+          <div class="status-left">
+            <span class="badge badge-spectator">${icons.eye} Read-Only Spectator View</span>
+            <span class="small muted">Live scores update automatically — only umpires can edit.</span>
+            <span class="small" id="sse-chip" style="display:inline-flex;align-items:center;gap:5px;">
+              ${state.sseStatus === "live" ? `<span class="pulse-dot"></span>Synced` : "Connecting…"}
+            </span>
+          </div>
+          <div class="status-right">
+            <button class="btn btn-sm" id="copy-spec-btn">${icons.copy} Share Scoreboard</button>
+            <button class="btn btn-sm btn-primary" id="unlock-umpire-btn">${icons.lock} Umpire Login</button>
+          </div>
+        </div>
+      `;
+
+    const sbFooterLeft = m.result
+      ? `<span class="sb-banner sb-banner-result">${esc(m.result.summary)}</span>`
+      : inn.free_hit
+      ? `<span class="sb-banner sb-banner-freehit">FREE HIT</span>`
+      : inn.target !== null
+      ? `<span>Need <strong>${inn.runs_needed}</strong> run${inn.runs_needed === 1 ? "" : "s"} off <strong>${inn.balls_remaining}</strong> ball${inn.balls_remaining === 1 ? "" : "s"} (Target ${inn.target})</span>`
+      : m.status === "innings_break"
+      ? `<span>Innings break — ${esc(inn.bowling_team)} need <strong>${inn.runs + 1}</strong> to win</span>`
+      : `<span>${esc(m.toss_winner)} won toss & chose to ${esc(m.toss_decision)}</span>`;
+
+    const prevSummary = m.innings.length === 2
+      ? `<div class="small" style="color:var(--hero-muted);">${esc(firstInn.batting_team)}: <strong style="color:#fff;">${firstInn.runs}/${firstInn.wickets}</strong> (${esc(firstInn.overs_display)} ov)</div>`
+      : "";
+
+    const scoreboard = `
+      <section class="scoreboard-hero">
+        <div class="sb-top">
+          <div class="sb-meta">
+            ${statusBadgeHtml(m.status)}
+            <span class="code-chip">${esc(m.match_code)}</span>
+            <span>${esc(m.title)}${m.venue ? ` · ${esc(m.venue)}` : ""}</span>
+          </div>
+          ${prevSummary}
+        </div>
+        <div class="sb-main">
+          <div>
+            <div class="sb-batting-label">${esc(inn.batting_team)} · Innings ${inn.number}</div>
+            <div class="sb-score-line tabular">
+              <span class="sb-score">${inn.runs}/${inn.wickets}</span>
+              <span class="sb-overs">(${esc(inn.overs_display)} / ${inn.max_overs} ov)</span>
+            </div>
+          </div>
+          <div class="sb-stats tabular">
+            <div class="sb-stat">
+              <span class="sb-stat-label">CRR</span>
+              <span class="sb-stat-val">${inn.run_rate.toFixed(2)}</span>
+            </div>
+            ${inn.target !== null && inn.runs_needed > 0 ? `
+              <div class="sb-stat">
+                <span class="sb-stat-label">RRR</span>
+                <span class="sb-stat-val">${inn.required_run_rate.toFixed(2)}</span>
+              </div>
+            ` : ""}
+            ${inn.target === null && inn.projected_score !== null ? `
+              <div class="sb-stat">
+                <span class="sb-stat-label">Proj.</span>
+                <span class="sb-stat-val">${inn.projected_score}</span>
+              </div>
+            ` : ""}
+            <div class="sb-stat">
+              <span class="sb-stat-label">Extras</span>
+              <span class="sb-stat-val">${inn.extras.total}</span>
+            </div>
+          </div>
+        </div>
+        <div class="sb-footer">
+          <div>${sbFooterLeft}</div>
+          <div class="small" style="color:var(--hero-muted);">P'ship: <strong style="color:#fff;">${inn.partnership.runs} (${inn.partnership.balls})</strong></div>
+        </div>
+      </section>
+    `;
+
+    const striker = inn.batters_list.find((b) => b.name === inn.striker);
+    const nonStriker = inn.batters_list.find((b) => b.name === inn.non_striker);
+    const bowler = inn.bowlers_list.find((bw) => bw.name === inn.current_bowler);
+
+    const activePlayersHtml = `
+      <div class="players-grid">
+        <div class="player-tile ${striker ? "striker" : ""}">
+          <div class="player-tile-top">
+            <span class="player-name">${striker ? `<span class="strike-dot"></span>${esc(striker.name)}*` : "No striker"}</span>
+            ${state.isUmpire && striker && inn.status === "in_progress" ? `<button class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:0.72rem;" data-retire="${esc(striker.name)}">Retire</button>` : ""}
+          </div>
+          <div class="player-score tabular">${striker ? `${striker.runs} <span class="small muted">(${striker.balls})</span>` : "—"}</div>
+          <div class="player-sub tabular">${striker ? `${striker.fours}×4 · ${striker.sixes}×6 · SR ${striker.strike_rate.toFixed(1)}` : "Set batter to start"}</div>
+        </div>
+        <div class="player-tile">
+          <div class="player-tile-top">
+            <span class="player-name">${nonStriker ? esc(nonStriker.name) : "No non-striker"}</span>
+            ${state.isUmpire && nonStriker && inn.status === "in_progress" ? `<button class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:0.72rem;" data-retire="${esc(nonStriker.name)}">Retire</button>` : ""}
+          </div>
+          <div class="player-score tabular">${nonStriker ? `${nonStriker.runs} <span class="small muted">(${nonStriker.balls})</span>` : "—"}</div>
+          <div class="player-sub tabular">${nonStriker ? `${nonStriker.fours}×4 · ${nonStriker.sixes}×6 · SR ${nonStriker.strike_rate.toFixed(1)}` : "Set batter to start"}</div>
+        </div>
+      </div>
+
+      <div class="over-strip">
+        <div>
+          <div class="small muted" style="font-weight:700;">BOWLING · ${esc(inn.bowling_team)}</div>
+          <div style="font-weight:800;font-size:0.98rem;">
+            ${bowler ? `${esc(bowler.name)} <span class="tabular muted small" style="font-weight:600;">${bowler.overs_display}-${bowler.maidens}-${bowler.runs}-${bowler.wickets} · Econ ${bowler.economy.toFixed(2)}</span>` : "No bowler selected"}
+          </div>
+        </div>
+        <div class="over-pills">
+          <span class="small muted" style="font-weight:700;margin-right:2px;">This over:</span>
+          ${inn.current_over_balls.length
+            ? inn.current_over_balls.map((b) => `<span class="ball-pill ${ballPillClass(b)}" title="${esc(b.over + (b.run_reason ? " · " + b.run_reason : ""))}">${esc(b.label)}</span>`).join("")
+            : `<span class="small muted">—</span>`}
+        </div>
+      </div>
+    `;
+
+    const tabContent = state.activeTab === "live"
+      ? `
+        ${activePlayersHtml}
+        <div class="card card-pad">
+          <div class="section-head" style="margin-bottom:6px;">
+            <h2 style="font-size:0.94rem;">Recent Balls</h2>
+            <span class="small muted">Live feed</span>
+          </div>
+          ${inn.commentary.length
+            ? inn.commentary.slice(0, 12).map((c) => `
+                <div class="comm-item">
+                  <span class="comm-over tabular">${esc(c.over)}</span>
+                  <span class="ball-pill sm ${c.kind === "wicket" ? "wicket" : c.kind === "six" ? "six" : c.kind === "four" ? "four" : c.kind === "extra" ? "extra" : "dot"}">${esc(c.label)}</span>
+                  <div>${esc(c.text)}</div>
+                </div>
+              `).join("")
+            : `<div class="empty-state small">No balls bowled yet.</div>`}
+        </div>
+      `
+      : state.activeTab === "scorecard"
+      ? renderScorecard(m)
+      : state.activeTab === "overs"
+      ? renderOversTab(m)
+      : renderCommentaryTab(m);
+
+    const scoringPad = state.isUmpire ? renderScoringPad(m, inn) : "";
+
+    return `
+      ${renderTopbar()}
+      <main class="container">
+        ${statusStrip}
+        ${scoreboard}
+        <div class="${state.isUmpire ? "match-layout" : ""}">
+          <div>
+            <div class="tabs">
+              <button class="tab-btn ${state.activeTab === "live" ? "active" : ""}" data-tab="live">Live</button>
+              <button class="tab-btn ${state.activeTab === "scorecard" ? "active" : ""}" data-tab="scorecard">Scorecard</button>
+              <button class="tab-btn ${state.activeTab === "overs" ? "active" : ""}" data-tab="overs">Overs</button>
+              <button class="tab-btn ${state.activeTab === "commentary" ? "active" : ""}" data-tab="commentary">Commentary</button>
+            </div>
+            ${tabContent}
+          </div>
+          ${scoringPad}
+        </div>
+      </main>
+    `;
+  }
+
+  function renderScoringPad(m, inn) {
+    const needsSetup = inn.status === "in_progress" && (!inn.striker || !inn.non_striker || (!inn.current_bowler && !inn.needs_new_bowler));
+    const canScore = inn.status === "in_progress" && !needsSetup && !inn.needs_new_batter && !inn.needs_new_bowler;
+
+    let promptBanner = "";
+    if (m.status === "innings_break") {
+      promptBanner = `
+        <div class="alert-prompt">
+          <strong>1st Innings Complete (${inn.runs}/${inn.wickets} in ${inn.overs_display} ov)</strong>
+          <button class="btn btn-primary btn-block" id="start-2nd-btn">Start 2nd Innings (${esc(inn.bowling_team)} chase ${inn.runs + 1})</button>
+        </div>
+      `;
+    } else if (m.status === "completed") {
+      promptBanner = `
+        <div class="info-note mb-2">
+          <strong>Match Completed!</strong> ${esc(m.result ? m.result.summary : "")}
+        </div>
+      `;
+    } else if (needsSetup) {
+      promptBanner = `
+        <div class="alert-prompt">
+          <strong>Set opening batters & bowler to start scoring</strong>
+          <button class="btn btn-primary btn-block" id="set-openers-btn">Set Players</button>
+        </div>
+      `;
+    } else if (inn.needs_new_batter) {
+      promptBanner = `
+        <div class="alert-prompt">
+          <strong>Wicket! Select the incoming batter</strong>
+          <button class="btn btn-primary btn-block" id="pick-batter-btn">Select Incoming Batter</button>
+        </div>
+      `;
+    } else if (inn.needs_new_bowler) {
+      promptBanner = `
+        <div class="alert-prompt">
+          <strong>End of Over ${inn.legal_balls / 6} — Choose next bowler</strong>
+          <button class="btn btn-primary btn-block" id="pick-bowler-btn">Select Next Bowler</button>
+        </div>
+      `;
+    }
+
+    return `
+      <aside class="card card-pad pad-card">
+        <div class="pad-head">
+          <h3>Umpire Scoring Pad</h3>
+          <span class="small muted mono">v${m.version}</span>
+        </div>
+        ${promptBanner}
+        <div class="runs-grid">
+          <button class="score-btn" data-run="0" ${canScore ? "" : "disabled"}>0<span class="sub">Dot</span></button>
+          <button class="score-btn" data-run="1" ${canScore ? "" : "disabled"}>1<span class="sub">Single</span></button>
+          <button class="score-btn" data-run="2" ${canScore ? "" : "disabled"}>2<span class="sub">Two</span></button>
+          <button class="score-btn" data-run="3" ${canScore ? "" : "disabled"}>3<span class="sub">Three</span></button>
+          <button class="score-btn four" data-run="4" ${canScore ? "" : "disabled"}>4<span class="sub">Four</span></button>
+          <button class="score-btn six" data-run="6" ${canScore ? "" : "disabled"}>6<span class="sub">Six</span></button>
+        </div>
+        <div class="extras-grid">
+          <button class="extra-btn" data-extra="wide" ${canScore ? "" : "disabled"}>WD</button>
+          <button class="extra-btn" data-extra="no_ball" ${canScore ? "" : "disabled"}>NB</button>
+          <button class="extra-btn" data-extra="bye" ${canScore ? "" : "disabled"}>B</button>
+          <button class="extra-btn" data-extra="leg_bye" ${canScore ? "" : "disabled"}>LB</button>
+          <button class="extra-btn more" id="more-runs-btn" ${canScore ? "" : "disabled"}>5+</button>
+        </div>
+        <button class="wicket-btn" id="wicket-btn" ${canScore ? "" : "disabled"}>Wicket</button>
+
+        <div class="pad-actions">
+          <button class="btn btn-sm" id="undo-btn" ${m.event_count > 0 ? "" : "disabled"}>${icons.undo} Undo Last</button>
+          <button class="btn btn-sm" id="swap-btn" ${inn.status === "in_progress" && inn.striker && inn.non_striker ? "" : "disabled"}>${icons.swap} Swap Strike</button>
+          <button class="btn btn-sm" id="chg-bowler-btn" ${inn.status === "in_progress" ? "" : "disabled"}>Change Bowler</button>
+          <button class="btn btn-sm" id="adj-overs-btn" ${inn.status === "in_progress" ? "" : "disabled"}>Adjust Overs</button>
+          <button class="btn btn-sm" id="add-player-btn" ${m.status !== "completed" ? "" : "disabled"}>Add Player</button>
+          <button class="btn btn-sm btn-danger" id="end-inn-btn" ${inn.status === "in_progress" ? "" : "disabled"}>End Innings</button>
+        </div>
+      </aside>
+    `;
+  }
+
+  function renderScorecard(m) {
+    return m.innings.map((inn) => `
+      <div class="card mb-2" style="overflow:hidden;">
+        <div style="padding:13px 16px;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+          <strong>${esc(inn.batting_team)} — Innings ${inn.number}</strong>
+          <strong class="tabular">${inn.runs}/${inn.wickets} <span class="small muted">(${esc(inn.overs_display)}/${inn.max_overs} ov)</span></strong>
+        </div>
+        <div class="table-wrap">
+          <table class="score-table">
+            <thead>
+              <tr><th>Batter</th><th class="num">R</th><th class="num">B</th><th class="num">4s</th><th class="num">6s</th><th class="num">SR</th></tr>
+            </thead>
+            <tbody>
+              ${inn.batters_list.length
+                ? inn.batters_list.map((b) => `
+                    <tr>
+                      <td>
+                        <strong>${esc(b.name)}${b.is_striker ? "*" : ""}</strong>
+                        <span class="dismissal-sub">${esc(b.dismissal)}</span>
+                      </td>
+                      <td class="num"><strong>${b.runs}</strong></td>
+                      <td class="num">${b.balls}</td>
+                      <td class="num">${b.fours}</td>
+                      <td class="num">${b.sixes}</td>
+                      <td class="num">${b.strike_rate.toFixed(1)}</td>
+                    </tr>
+                  `).join("")
+                : `<tr><td colspan="6" class="muted">No batting records yet.</td></tr>`}
+              <tr>
+                <td><strong>Extras</strong> <span class="small muted">(Wd ${inn.extras.wides}, Nb ${inn.extras.no_balls}, B ${inn.extras.byes}, Lb ${inn.extras.leg_byes}${inn.extras.penalty ? `, P ${inn.extras.penalty}` : ""})</span></td>
+                <td class="num" colspan="5"><strong>${inn.extras.total}</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        ${inn.fall_of_wickets.length ? `
+          <div style="padding:10px 16px;border-top:1px solid var(--border);font-size:0.8rem;">
+            <strong>Fall of Wickets:</strong>
+            <span class="muted">${inn.fall_of_wickets.map((f) => `${f.runs}-${f.wicket} (${esc(f.batter)}, ${f.over})`).join(" · ")}</span>
+          </div>
+        ` : ""}
+        <div style="padding:10px 16px 6px;border-top:1px solid var(--border);font-size:0.78rem;font-weight:750;text-transform:uppercase;color:var(--text-muted);">Bowling — ${esc(inn.bowling_team)}</div>
+        <div class="table-wrap">
+          <table class="score-table">
+            <thead>
+              <tr><th>Bowler</th><th class="num">O</th><th class="num">M</th><th class="num">R</th><th class="num">W</th><th class="num">Econ</th></tr>
+            </thead>
+            <tbody>
+              ${inn.bowlers_list.length
+                ? inn.bowlers_list.map((bw) => `
+                    <tr>
+                      <td><strong>${esc(bw.name)}${bw.is_current ? "*" : ""}</strong></td>
+                      <td class="num">${esc(bw.overs_display)}</td>
+                      <td class="num">${bw.maidens}</td>
+                      <td class="num">${bw.runs}</td>
+                      <td class="num"><strong>${bw.wickets}</strong></td>
+                      <td class="num">${bw.economy.toFixed(2)}</td>
+                    </tr>
+                  `).join("")
+                : `<tr><td colspan="6" class="muted">No bowling records yet.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `).join("");
+  }
+
+  function renderOversTab(m) {
+    return m.innings.slice().reverse().map((inn) => `
+      <div class="card card-pad mb-2">
+        <div class="section-head" style="margin-bottom:6px;">
+          <h2 style="font-size:0.94rem;">${esc(inn.batting_team)} — Overs</h2>
+          <span class="small muted tabular">${inn.runs}/${inn.wickets} (${esc(inn.overs_display)})</span>
+        </div>
+        ${inn.overs_log.length
+          ? inn.overs_log.slice().reverse().map((ov) => `
+              <div class="over-row">
+                <div>
+                  <strong>Over ${ov.over_number}</strong>
+                  <div class="small muted">${esc(ov.bowler)} · ${ov.runs} run${ov.runs === 1 ? "" : "s"}${ov.wickets ? `, ${ov.wickets} wkt` : ""}</div>
+                </div>
+                <div class="over-pills">
+                  ${ov.balls.map((b) => `<span class="ball-pill sm ${ballPillClass(b)}" title="${esc(b.over + (b.run_reason ? " · " + b.run_reason : ""))}">${esc(b.label)}</span>`).join("")}
+                </div>
+              </div>
+            `).join("")
+          : `<div class="empty-state small">No overs bowled yet.</div>`}
+      </div>
+    `).join("");
+  }
+
+  function renderCommentaryTab(m) {
+    return m.innings.slice().reverse().map((inn) => `
+      <div class="card card-pad mb-2">
+        <div class="section-head" style="margin-bottom:6px;">
+          <h2 style="font-size:0.94rem;">${esc(inn.batting_team)} — Ball-by-Ball</h2>
+        </div>
+        ${inn.commentary.length
+          ? inn.commentary.map((c) => `
+              <div class="comm-item">
+                <span class="comm-over tabular">${esc(c.over)}</span>
+                <span class="ball-pill sm ${c.kind === "wicket" ? "wicket" : c.kind === "six" ? "six" : c.kind === "four" ? "four" : c.kind === "extra" ? "extra" : "dot"}">${esc(c.label)}</span>
+                <div>${esc(c.text)}</div>
+              </div>
+            `).join("")
+          : `<div class="empty-state small">No commentary yet.</div>`}
+      </div>
+    `).join("");
+  }
+
+  // --- Render & Event Binding ---
+  function render() {
+    if (state.route === "home") $app.innerHTML = renderHome();
+    else if (state.route === "new") $app.innerHTML = renderNewMatch();
+    else if (state.route === "handoff") $app.innerHTML = renderHandoffClaim();
+    else $app.innerHTML = renderMatchPage();
+    bindEvents();
+  }
+
+  function bindEvents() {
+    const navHome = document.getElementById("nav-home");
+    if (navHome) navHome.onclick = () => navigate("/");
+    const navNew = document.getElementById("nav-new");
+    if (navNew) navNew.onclick = () => navigate("/new");
+    const navPin = document.getElementById("nav-pin-unlock");
+    if (navPin) navPin.onclick = () => openPinModal(state.match ? state.match.match_code : "");
+    const themeBtn = document.getElementById("theme-toggle");
+    if (themeBtn) themeBtn.onclick = toggleTheme;
+
+    const loadDemo = async () => {
+      try {
+        const data = await api("/api/matches/demo", { method: "POST", body: JSON.stringify({}) });
+        state.match = data.match;
+        state.isUmpire = true;
+        state.session = data.session;
+        state.revokedReason = null;
+        state.activeDeviceCount = data.active_device_count;
+        state.publicUrl = data.public_url;
+        window.history.pushState(null, "", `/match/${data.match.id}`);
+        state.route = "match";
+        connectSSE(data.match.id);
+        toast(`Demo match loaded! Match Code: ${data.match.match_code} · Recovery PIN: ${data.demo_pin}`, "success");
+        render();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    };
+
+    if (state.route === "home") {
+      const heroNew = document.getElementById("hero-new");
+      if (heroNew) heroNew.onclick = () => navigate("/new");
+      const heroDemo = document.getElementById("hero-demo");
+      if (heroDemo) heroDemo.onclick = loadDemo;
+      const emptyNew = document.getElementById("empty-new");
+      if (emptyNew) emptyNew.onclick = () => navigate("/new");
+      const emptyDemo = document.getElementById("empty-demo");
+      if (emptyDemo) emptyDemo.onclick = loadDemo;
+      const refresh = document.getElementById("refresh-matches");
+      if (refresh) refresh.onclick = loadMatches;
+      document.querySelectorAll("[data-open-match]").forEach((card) => {
+        card.onclick = () => navigate(`/match/${card.dataset.openMatch}`);
+      });
+    }
+
+    if (state.route === "new") {
+      const back = document.getElementById("back-home");
+      if (back) back.onclick = () => navigate("/");
+      const form = document.getElementById("create-match-form");
+      if (form) {
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          const team_a = document.getElementById("m-teama").value.trim();
+          const team_b = document.getElementById("m-teamb").value.trim();
+          const tossSel = document.getElementById("m-toss-winner").value;
+          const payload = {
+            team_a,
+            team_b,
+            overs: Number(document.getElementById("m-overs").value),
+            players_per_side: Number(document.getElementById("m-players").value),
+            venue: document.getElementById("m-venue").value.trim(),
+            umpire_pin: document.getElementById("m-pin").value.trim(),
+            toss_winner: tossSel === "A" ? team_a : team_b,
+            toss_decision: document.getElementById("m-toss-dec").value,
+            title: document.getElementById("m-title").value.trim(),
+            squad_a: document.getElementById("m-squada").value.split(",").map((s) => s.trim()).filter(Boolean),
+            squad_b: document.getElementById("m-squadb").value.split(",").map((s) => s.trim()).filter(Boolean),
+            striker: document.getElementById("m-striker").value.trim(),
+            non_striker: document.getElementById("m-nonstriker").value.trim(),
+            bowler: document.getElementById("m-bowler").value.trim(),
+          };
+          try {
+            const data = await api("/api/matches", { method: "POST", body: JSON.stringify(payload) });
+            state.match = data.match;
+            state.isUmpire = true;
+            state.session = data.session;
+            state.revokedReason = null;
+            state.activeDeviceCount = data.active_device_count;
+            state.publicUrl = data.public_url;
+            window.history.pushState(null, "", `/match/${data.match.id}`);
+            state.route = "match";
+            connectSSE(data.match.id);
+            toast(`Match created! Code: ${data.match.match_code}`, "success");
+            render();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        };
+      }
+    }
+
+    if (state.route === "handoff") {
+      const goHome = document.getElementById("ho-go-home");
+      if (goHome) goHome.onclick = () => navigate("/");
+      const openPin = document.getElementById("ho-open-pin");
+      if (openPin) openPin.onclick = () => openPinModal();
+      const watchOnly = document.getElementById("claim-watch-only");
+      if (watchOnly && state.handoffPreview && state.handoffPreview.match) {
+        watchOnly.onclick = () => navigate(`/match/${state.handoffPreview.match.id}`);
+      }
+      const claimBtn = document.getElementById("claim-handoff-btn");
+      if (claimBtn) {
+        claimBtn.onclick = async () => {
+          claimBtn.disabled = true;
+          try {
+            const device_label = document.getElementById("claim-device-label").value.trim();
+            const data = await api("/api/handoff/claim", {
+              method: "POST",
+              body: JSON.stringify({ token: state.handoffToken, device_label }),
+            });
+            state.handoffToken = null;
+            state.handoffPreview = null;
+            state.match = data.match;
+            state.isUmpire = true;
+            state.session = data.session;
+            state.revokedReason = null;
+            state.activeDeviceCount = data.active_device_count;
+            state.publicUrl = data.public_url;
+            window.history.replaceState(null, "", `/match/${data.match.id}`);
+            state.route = "match";
+            connectSSE(data.match.id);
+            toast(
+              data.revoked_others
+                ? "Control transferred! You are now the sole active umpire."
+                : "Joined as co-umpire! You can now score.",
+              "success"
+            );
+            render();
+          } catch (err) {
+            claimBtn.disabled = false;
+            toast(err.message, "error");
+            state.handoffPreview = { valid: false, reason: err.message };
+            render();
+          }
+        };
+      }
+    }
+
+    if (state.route === "match" && state.match) {
+      document.querySelectorAll("[data-tab]").forEach((btn) => {
+        btn.onclick = () => {
+          state.activeTab = btn.dataset.tab;
+          render();
+        };
+      });
+
+      const hoBtn = document.getElementById("open-handoff-btn");
+      if (hoBtn) hoBtn.onclick = () => openHandoffModal("share");
+      const lowBatBtn = document.getElementById("low-bat-handoff");
+      if (lowBatBtn) lowBatBtn.onclick = () => openHandoffModal("share");
+      const unlockBtn = document.getElementById("unlock-umpire-btn");
+      if (unlockBtn) unlockBtn.onclick = () => openPinModal(state.match.match_code);
+      const copySpecBtn = document.getElementById("copy-spec-btn");
+      if (copySpecBtn) copySpecBtn.onclick = () => copyText(state.publicUrl || window.location.href, "Spectator link copied!");
+
+      if (state.isUmpire) {
+        document.querySelectorAll("[data-run]").forEach((btn) => {
+          btn.onclick = () => sendEvent("ball", { bat_runs: Number(btn.dataset.run) });
+        });
+        document.querySelectorAll("[data-extra]").forEach((btn) => {
+          btn.onclick = () => openExtraModal(btn.dataset.extra);
+        });
+        const moreBtn = document.getElementById("more-runs-btn");
+        if (moreBtn) moreBtn.onclick = openMoreRunsModal;
+        const wkBtn = document.getElementById("wicket-btn");
+        if (wkBtn) wkBtn.onclick = openWicketModal;
+        const undoBtn = document.getElementById("undo-btn");
+        if (undoBtn) undoBtn.onclick = undoLast;
+        const swapBtn = document.getElementById("swap-btn");
+        if (swapBtn) swapBtn.onclick = () => sendEvent("swap_strike");
+        const chgBowler = document.getElementById("chg-bowler-btn");
+        if (chgBowler) chgBowler.onclick = openBowlerModal;
+        const adjOvers = document.getElementById("adj-overs-btn");
+        if (adjOvers) adjOvers.onclick = openAdjustOversModal;
+        const addPlayer = document.getElementById("add-player-btn");
+        if (addPlayer) addPlayer.onclick = openAddPlayerModal;
+        const endInn = document.getElementById("end-inn-btn");
+        if (endInn) {
+          endInn.onclick = async () => {
+            if (!confirm("End the current innings now?")) return;
+            await sendEvent("end_innings", { reason: "declared" });
+          };
+        }
+        const setOpeners = document.getElementById("set-openers-btn");
+        if (setOpeners) setOpeners.onclick = () => openSetOpenersModal(false);
+        const start2nd = document.getElementById("start-2nd-btn");
+        if (start2nd) start2nd.onclick = () => openSetOpenersModal(true);
+        const pickBat = document.getElementById("pick-batter-btn");
+        if (pickBat) pickBat.onclick = () => openBatterModal("auto");
+        const pickBowl = document.getElementById("pick-bowler-btn");
+        if (pickBowl) pickBowl.onclick = openBowlerModal;
+        document.querySelectorAll("[data-retire]").forEach((btn) => {
+          btn.onclick = async () => {
+            if (!confirm(`Mark ${btn.dataset.retire} as retired hurt?`)) return;
+            await sendEvent("retire_hurt", { batter: btn.dataset.retire });
+          };
+        });
+      }
+    }
+  }
+
+  // --- Boot ---
+  loadServerInfo();
+  navigate(window.location.pathname, false);
+})();
+
