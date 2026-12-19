@@ -1,6 +1,6 @@
-# Stryk — Live Cricket Scoring & Umpire Device Handoff
+# Stryk! — Live Cricket Scoring & Umpire Device Handoff
 
-**Stryk** is a zero-dependency web app for scoring live cricket matches where **only authorized umpires can edit the score**, spectators get a **real-time read-only scoreboard**, and umpires can seamlessly **hand off scoring to another device** (for example, when their phone battery runs low) via a **special continuation link**, **QR code**, or **Match Code + Umpire PIN**.
+**Stryk!** is a zero-dependency web app for scoring live cricket matches where **only authorized umpires can edit the score**, spectators get a **real-time read-only scoreboard**, and umpires can seamlessly **hand off scoring to another device** (for example, when their phone battery runs low) via a **special continuation link**, **QR code**, or **Match Code + Umpire PIN**.
 
 ## Features
 
@@ -21,7 +21,7 @@
   - **Link-preview safe**: Opening `/handoff/<token>` strips the secret token from the browser URL bar immediately and shows a preview before requiring a click (`POST /api/handoff/claim`), so WhatsApp/Telegram/iMessage link preview bots never burn a one-time link.
   - **Expiry & Revocation**: Choose 15m, 1h, 6h, 24h, or never; inspect and revoke active devices or links at any time.
   - **Low-battery nudge**: On browsers supporting the Battery Status API, umpires see a quick **Hand Off Now** pill when battery drops to 25% or below.
-  - **Dead-phone recovery**: If Device A shuts down before sharing a link, open Stryk on Device B and tap **Resume with Code** using the **Match Code** (e.g. `STRYK-4829`) + **Umpire PIN**.
+  - **Dead-phone recovery**: If Device A shuts down before sharing a link, open Stryk! on Device B and tap **Resume with Code** using the **Match Code** (e.g. `STRYK-4829`) + **Umpire PIN**.
 - **Zero Dependencies**
   - Runs directly with Python 3.10+ standard library and SQLite. Works offline or on local Wi-Fi with no external CDNs required.
 

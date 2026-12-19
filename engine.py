@@ -1,4 +1,4 @@
-"""Pure event-sourced cricket scoring engine for Stryk.
+"""Pure event-sourced cricket scoring engine for Stryk!.
 
 Every match state is computed deterministically by replaying its ordered list
 of events. That guarantees exact undo, auditability, zero state drift, and

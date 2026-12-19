@@ -1,7 +1,7 @@
 """Zero-dependency pure-Python QR Code (Model 2, Byte mode, ECC-L) SVG generator.
 
 Supports Versions 1 through 10 (up to 271 UTF-8 bytes), more than enough for
-Stryk handoff URLs. Follows ISO/IEC 18004.
+Stryk! handoff URLs. Follows ISO/IEC 18004.
 """
 
 from __future__ import annotations

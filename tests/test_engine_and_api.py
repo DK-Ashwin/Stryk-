@@ -1,4 +1,4 @@
-"""Automated tests for Stryk cricket engine, QR generator, API auth, and device handoff."""
+"""Automated tests for Stryk! cricket engine, QR generator, API auth, and device handoff."""
 
 from __future__ import annotations
 

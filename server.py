@@ -1,4 +1,4 @@
-"""Stryk — Real-time Cricket Scoring Server with Umpire-Only Access & Secure Device Handoff.
+"""Stryk! — Real-time Cricket Scoring Server with Umpire-Only Access & Secure Device Handoff.
 
 Run directly with Python 3.10+:
     python3 server.py [--host 0.0.0.0] [--port 8080] [--db stryk.db]
@@ -1418,7 +1418,7 @@ def create_app_server(host: str = "127.0.0.1", port: int = 8080, db_path: str | 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the Stryk cricket scoring server.")
+    parser = argparse.ArgumentParser(description="Run the Stryk! cricket scoring server.")
     parser.add_argument("--host", default=os.environ.get("STRYK_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", os.environ.get("STRYK_PORT", "8080"))))
     parser.add_argument("--db", default=os.environ.get("STRYK_DB", str(DEFAULT_DB_PATH)))
@@ -1426,7 +1426,7 @@ def main() -> None:
 
     server = create_app_server(host=args.host, port=args.port, db_path=args.db)
     lan_ip = server.lan_ip
-    print(f"Stryk cricket scoring server running on:")
+    print(f"Stryk! cricket scoring server running on:")
     print(f"  Local:   http://127.0.0.1:{args.port}")
     if lan_ip and args.host in ("0.0.0.0", "::"):
         print(f"  Network: http://{lan_ip}:{args.port}  (open this on phones on the same Wi-Fi)")
@@ -1434,7 +1434,7 @@ def main() -> None:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down Stryk...")
+        print("\nShutting down Stryk!...")
         server.shutdown()
 
 

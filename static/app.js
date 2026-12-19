@@ -716,7 +716,7 @@
         if (nativeBtn) {
           nativeBtn.onclick = () => {
             navigator.share({
-              title: `Stryk Umpire Handoff — ${state.match.team_a} vs ${state.match.team_b}`,
+              title: `Stryk! Umpire Handoff — ${state.match.team_a} vs ${state.match.team_b}`,
               text: `Continue umpiring ${state.match.team_a} vs ${state.match.team_b} (${activeInnings().runs}/${activeInnings().wickets} in ${activeInnings().overs_display} ov):`,
               url: res.url,
             }).catch(() => {});
@@ -1175,7 +1175,7 @@
           <div class="brand" id="nav-home" role="button" tabindex="0">
             <div class="brand-mark">${icons.ball}</div>
             <div>
-              <span>Stryk</span>
+              <span>Stryk!</span>
               <span class="brand-sub">Umpire-Only Cricket Scoring</span>
             </div>
           </div>
