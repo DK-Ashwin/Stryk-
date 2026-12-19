@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from engine import replay_match, validate_event
+from pdf_report import build_match_pdf, build_scorecard_filename
 from qr import make_qr_matrix, qr_svg
 from server import create_app_server
 
@@ -337,6 +338,69 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 401)
         code, _ = other.request("POST", "/api/auth/pin-login", {"match_code": demo["match"]["match_code"], "pin": "9876"})
         self.assertEqual(code, 200)
+
+    def test_scorecard_pdf_endpoint_and_multipage(self):
+        # Unit test: full completed match with special chars & multiple overs
+        m = _meta(overs=12, players_per_side=11)
+        m["title"] = "Royal XI vs Tigers — Final (Day/Night)"
+        m["venue"] = "St. John's Ground \\ West"
+        m["squad_a"] = [f"Alpha Player {i}" for i in range(1, 12)]
+        m["squad_b"] = [f"Beta Bowler {i}" for i in range(1, 12)]
+        events = [{"seq": 1, "event_type": "start_innings", "payload": {"striker": "Alpha Player 1", "non_striker": "Alpha Player 2", "bowler": "Beta Bowler 1"}}]
+        st = replay_match(m, events)
+        for ov in range(12):
+            bowler = f"Beta Bowler {(ov % 4) + 1}"
+            if ov > 0:
+                st = _apply(events, "set_bowler", {"bowler": bowler}, m)
+            for b in range(6):
+                runs = [0, 1, 4, 6, 2, 0][b]
+                st = _apply(events, "ball", {"bat_runs": runs}, m)
+        st = _apply(events, "start_innings", {"striker": "Beta Bowler 1", "non_striker": "Beta Bowler 2", "bowler": "Alpha Player 1"}, m)
+        for ov in range(12):
+            bowler = f"Alpha Player {(ov % 4) + 1}"
+            if ov > 0:
+                st = _apply(events, "set_bowler", {"bowler": bowler}, m)
+            for b in range(6):
+                st = _apply(events, "ball", {"bat_runs": 1 if b % 2 == 0 else 0}, m)
+        st["notes"].append({"seq": 999, "text": "Player of the Match: Alpha Player 1 (75+ runs) — crisp timing."})
+        pdf_bytes = build_match_pdf(st)
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-1.4\n"))
+        self.assertTrue(pdf_bytes.rstrip().endswith(b"%%EOF"))
+        self.assertIn(b"/Type /Pages /Kids [", pdf_bytes)
+        self.assertIn(b"Alpha Player 1", pdf_bytes)
+        self.assertIn(b"Beta Bowler 1", pdf_bytes)
+        self.assertIn(b"won by", pdf_bytes)
+        # Long 24-over match should paginate cleanly across >= 2 pages
+        self.assertIn(b"Page 2 of", pdf_bytes)
+        fname = build_scorecard_filename(st)
+        self.assertTrue(fname.endswith(".pdf"))
+
+        # API test: spectator (no auth cookie) and umpire can download PDF
+        umpire = APIClient(self.base_url)
+        code, demo = umpire.request("POST", "/api/matches/demo", {})
+        self.assertEqual(code, 201)
+        mid = demo["match"]["id"]
+
+        spectator = APIClient(self.base_url)
+        req = Request(f"{self.base_url}/api/matches/{mid}/scorecard.pdf", method="GET")
+        with spectator.opener.open(req) as resp:
+            body = resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "application/pdf")
+            cd = resp.headers.get("Content-Disposition") or ""
+            self.assertIn("attachment;", cd)
+            self.assertIn(".pdf", cd)
+            self.assertTrue(body.startswith(b"%PDF-1.4"))
+
+        # Inline preview parameter works too
+        req_inline = Request(f"{self.base_url}/api/matches/{mid}/scorecard.pdf?inline=1", method="GET")
+        with spectator.opener.open(req_inline) as resp:
+            self.assertIn("inline;", resp.headers.get("Content-Disposition") or "")
+
+        # Non-existent match returns 404
+        with self.assertRaises(HTTPError) as ctx:
+            spectator.opener.open(Request(f"{self.base_url}/api/matches/nonexistent99/scorecard.pdf", method="GET"))
+        self.assertEqual(ctx.exception.code, 404)
 
 
 if __name__ == "__main__":

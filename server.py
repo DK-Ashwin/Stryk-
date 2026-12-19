@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from engine import build_summary, normalize_name, replay_match, validate_event
+from pdf_report import build_match_pdf, build_scorecard_filename
 from qr import qr_svg
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1017,12 +1018,21 @@ class StrykHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_bytes(self, status: int, content_type: str, body: bytes, cache: str = "no-cache") -> None:
+    def _send_bytes(
+        self,
+        status: int,
+        content_type: str,
+        body: bytes,
+        cache: str = "no-cache",
+        extra_headers: list[tuple[str, str]] | None = None,
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self._add_security_headers()
+        for k, v in extra_headers or []:
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1122,6 +1132,28 @@ class StrykHandler(BaseHTTPRequestHandler):
                     return
                 info = self.server.store.list_access_info(match_id, sess["id"])
                 return self._send_json(200, info)
+
+            # Match scorecard PDF download (publicly viewable like scoreboard)
+            m_pdf = re.match(r"^/api/matches/([^/]+)/scorecard\.pdf$", path)
+            if m_pdf:
+                match_id = m_pdf.group(1)
+                if not MATCH_ID_RE.match(match_id):
+                    return self._send_json(404, {"error": "Match not found."})
+                state = self.server.store.get_match_state(match_id)
+                if not state:
+                    return self._send_json(404, {"error": "Match not found."})
+                pdf_bytes = build_match_pdf(state)
+                filename = build_scorecard_filename(state)
+                disposition = "inline" if (qs.get("inline") or [""])[0] == "1" else "attachment"
+                return self._send_bytes(
+                    200,
+                    "application/pdf",
+                    pdf_bytes,
+                    cache="no-store",
+                    extra_headers=[
+                        ("Content-Disposition", f'{disposition}; filename="{filename}"'),
+                    ],
+                )
 
             # Match detail
             m_detail = re.match(r"^/api/matches/([^/]+)$", path)

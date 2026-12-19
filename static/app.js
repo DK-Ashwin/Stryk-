@@ -160,6 +160,7 @@
     battery: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="6" width="18" height="12" rx="2"/><line x1="23" y1="13" x2="23" y2="11"/></svg>`,
     plus: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
     copy: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    download: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
     close: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
   };
 
@@ -1607,6 +1608,24 @@
       ? renderOversTab(m)
       : renderCommentaryTab(m);
 
+    const pdfUrl = `/api/matches/${encodeURIComponent(m.id)}/scorecard.pdf`;
+    const matchCompleteCard = m.status === "completed"
+      ? `
+        <section class="summary-card" aria-label="Match Summary">
+          <div class="summary-card-main">
+            <div class="summary-card-title">${icons.shield} Match Summary — ${esc(m.result ? m.result.summary : "Match Completed")}</div>
+            <div class="summary-card-scores tabular">
+              ${m.innings.map((i) => `<span><strong>${esc(i.batting_team)}:</strong> ${i.runs}/${i.wickets} <span class="muted">(${esc(i.overs_display)}/${i.max_overs} ov)</span></span>`).join("")}
+            </div>
+          </div>
+          <div class="summary-card-actions">
+            <button class="btn btn-sm" id="view-full-scorecard-btn">View Full Scorecard</button>
+            <a class="btn btn-primary btn-sm" href="${pdfUrl}" download data-pdf-download>${icons.download} Download Summary PDF</a>
+          </div>
+        </section>
+      `
+      : "";
+
     const scoringPad = state.isUmpire ? renderScoringPad(m, inn) : "";
 
     return `
@@ -1614,6 +1633,7 @@
       <main class="container">
         ${statusStrip}
         ${scoreboard}
+        ${matchCompleteCard}
         <div class="${state.isUmpire ? "match-layout" : ""}">
           <div>
             <div class="tabs">
@@ -1643,9 +1663,11 @@
         </div>
       `;
     } else if (m.status === "completed") {
+      const pdfUrl = `/api/matches/${encodeURIComponent(m.id)}/scorecard.pdf`;
       promptBanner = `
-        <div class="info-note mb-2">
-          <strong>Match Completed!</strong> ${esc(m.result ? m.result.summary : "")}
+        <div class="alert-prompt" style="background:var(--brand-soft);border-color:var(--emerald);">
+          <strong style="color:var(--emerald-text);">Match Completed! ${esc(m.result ? m.result.summary : "")}</strong>
+          <a class="btn btn-primary btn-block" href="${pdfUrl}" download data-pdf-download>${icons.download} Download Summary PDF</a>
         </div>
       `;
     } else if (needsSetup) {
@@ -1708,7 +1730,14 @@
   }
 
   function renderScorecard(m) {
-    return m.innings.map((inn) => `
+    const pdfUrl = `/api/matches/${encodeURIComponent(m.id)}/scorecard.pdf`;
+    const toolbar = `
+      <div class="scorecard-toolbar">
+        <span class="small muted">${m.status === "completed" ? "Final match scorecard ready to export." : "Export current scorecard snapshot as PDF."}</span>
+        <a class="btn btn-sm ${m.status === "completed" ? "btn-primary" : ""}" href="${pdfUrl}" download data-pdf-download>${icons.download} Download PDF</a>
+      </div>
+    `;
+    return toolbar + m.innings.map((inn) => `
       <div class="card mb-2" style="overflow:hidden;">
         <div style="padding:13px 16px;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
           <strong>${esc(inn.batting_team)} — Innings ${inn.number}</strong>
@@ -1980,6 +2009,16 @@
       if (unlockBtn) unlockBtn.onclick = () => openPinModal(state.match.match_code);
       const copySpecBtn = document.getElementById("copy-spec-btn");
       if (copySpecBtn) copySpecBtn.onclick = () => copyText(state.publicUrl || window.location.href, "Spectator link copied!");
+      const viewScBtn = document.getElementById("view-full-scorecard-btn");
+      if (viewScBtn) {
+        viewScBtn.onclick = () => {
+          state.activeTab = "scorecard";
+          render();
+        };
+      }
+      document.querySelectorAll("[data-pdf-download]").forEach((link) => {
+        link.addEventListener("click", () => toast("Downloading scorecard PDF…", "success"));
+      });
 
       if (state.isUmpire) {
         document.querySelectorAll("[data-run]").forEach((btn) => {
