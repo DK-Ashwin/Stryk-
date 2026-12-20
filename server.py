@@ -371,16 +371,22 @@ class StrykStore:
         if not PIN_RE.match(pin):
             raise ValueError("Umpire PIN must be 4 to 8 digits.")
 
-        squad_a = [
-            normalize_name(p)
-            for p in (data.get("squad_a") or [])
-            if normalize_name(p)
-        ]
-        squad_b = [
-            normalize_name(p)
-            for p in (data.get("squad_b") or [])
-            if normalize_name(p)
-        ]
+        def _clean_squad(raw_list: Any) -> list[str]:
+            seen: set[str] = set()
+            result: list[str] = []
+            for p in (raw_list or []):
+                cleaned = normalize_name(p)
+                if cleaned and cleaned.lower() not in seen:
+                    seen.add(cleaned.lower())
+                    result.append(cleaned)
+            return result
+
+        squad_a = _clean_squad(data.get("squad_a"))
+        squad_b = _clean_squad(data.get("squad_b"))
+        if len(squad_a) > players_per_side:
+            raise ValueError(f"{team_a} cannot have more than {players_per_side} players (Players per Side limit).")
+        if len(squad_b) > players_per_side:
+            raise ValueError(f"{team_b} cannot have more than {players_per_side} players (Players per Side limit).")
 
         venue = normalize_name(data.get("venue", ""))
         title = normalize_name(data.get("title", "")) or f"{team_a} vs {team_b}"

@@ -1277,6 +1277,115 @@ table.score-table .num { text-align: right; font-variant-numeric: tabular-nums; 
   margin-bottom: 12px;
 }
 
+/* Squad builder (+ button + removable player chips) */
+.squad-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.squad-count {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.squad-count.full {
+  color: var(--emerald-text);
+}
+
+.squad-count.over {
+  color: var(--red-text);
+}
+
+.squad-input-row .input:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.squad-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.squad-input-row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.squad-add-btn {
+  flex: 0 0 auto;
+  width: 42px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.squad-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  min-height: 24px;
+}
+
+.squad-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px 4px 9px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text);
+  max-width: 100%;
+}
+
+.squad-chip-num {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.squad-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+}
+
+.squad-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0;
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+.squad-chip-remove:hover {
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+
+.squad-empty {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+
 .warn-note {
   background: var(--amber-soft);
   color: var(--amber-text);

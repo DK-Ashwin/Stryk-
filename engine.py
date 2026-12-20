@@ -388,6 +388,12 @@ def validate_event(state: dict[str, Any], event_type: str, payload: dict[str, An
         name = normalize_name(payload.get("name", ""))
         if team not in {"A", "B"} or not name:
             return "Valid team and player name are required."
+        squad = state["squad_a"] if team == "A" else state["squad_b"]
+        max_players = int(state.get("players_per_side") or 11)
+        already_exists = any(p.lower() == name.lower() for p in squad)
+        if not already_exists and len(squad) >= max_players:
+            team_name = state["team_a"] if team == "A" else state["team_b"]
+            return f"{team_name} already has {max_players} players (Players per Side limit)."
         return None
 
     if event_type == "update_openers":

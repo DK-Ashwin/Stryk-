@@ -402,6 +402,55 @@ class ServerIntegrationTests(unittest.TestCase):
             spectator.opener.open(Request(f"{self.base_url}/api/matches/nonexistent99/scorecard.pdf", method="GET"))
         self.assertEqual(ctx.exception.code, 404)
 
+    def test_playing_xi_squad_limit_enforced(self):
+        client = APIClient(self.base_url)
+        twelve = [f"P{i}" for i in range(1, 13)]
+        eleven = [f"P{i}" for i in range(1, 12)]
+
+        # 12 unique players with players_per_side=11 is rejected
+        code, err = client.request(
+            "POST",
+            "/api/matches",
+            {
+                "team_a": "Alpha",
+                "team_b": "Beta",
+                "overs": 5,
+                "players_per_side": 11,
+                "umpire_pin": "2468",
+                "squad_a": twelve,
+                "squad_b": eleven,
+            },
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("11 players", err["error"])
+
+        # 11 unique players (plus a case-insensitive duplicate) succeeds and deduplicates
+        code, created = client.request(
+            "POST",
+            "/api/matches",
+            {
+                "team_a": "Alpha",
+                "team_b": "Beta",
+                "overs": 5,
+                "players_per_side": 11,
+                "umpire_pin": "2468",
+                "squad_a": eleven + ["p1"],
+                "squad_b": eleven,
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(len(created["match"]["squad_a"]), 11)
+        mid = created["match"]["id"]
+
+        # Adding a 12th unique player via add_player event is rejected
+        code, err = client.request(
+            "POST",
+            f"/api/matches/{mid}/events",
+            {"event_type": "add_player", "payload": {"team": "A", "name": "P12"}},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("11 players", err["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,8 @@
     theme: localStorage.getItem("stryk_theme") || "light",
     busy: false,
     modalCleanup: null,
+    newSquadA: [],
+    newSquadB: [],
   };
 
   document.documentElement.setAttribute("data-theme", state.theme);
@@ -263,6 +265,8 @@
     if (path === "/new") {
       closeSSE();
       state.route = "new";
+      state.newSquadA = [];
+      state.newSquadB = [];
       render();
       return;
     }
@@ -482,6 +486,8 @@
           toast("Unlocked! You can score this match.", "success");
           if (state.route !== "match" || !window.location.pathname.endsWith(data.match.id)) {
             window.history.pushState(null, "", `/match/${data.match.id}`);
+            state.newSquadA = [];
+            state.newSquadB = [];
             state.route = "match";
             connectSSE(data.match.id);
           }
@@ -1274,7 +1280,26 @@
     `;
   }
 
+  function renderSquadChips(teamKey, players) {
+    if (!players.length) {
+      return `<span class="squad-empty">No players added yet (optional).</span>`;
+    }
+    return players
+      .map(
+        (name, idx) => `
+          <span class="squad-chip">
+            <span class="squad-chip-num tabular">${idx + 1}.</span>
+            <span class="squad-chip-name" title="${esc(name)}">${esc(name)}</span>
+            <button type="button" class="squad-chip-remove" data-remove-squad="${teamKey}" data-remove-idx="${idx}" aria-label="Remove ${esc(name)}" title="Remove ${esc(name)}">&times;</button>
+          </span>
+        `
+      )
+      .join("");
+  }
+
   function renderNewMatch() {
+    const countA = state.newSquadA.length;
+    const countB = state.newSquadB.length;
     return `
       ${renderTopbar()}
       <main class="container-narrow">
@@ -1328,12 +1353,26 @@
               <input id="m-title" class="input" placeholder="e.g. Sunday League Semi-Final" />
             </div>
             <div class="field">
-              <label for="m-squada">Team A Squad (optional, comma-separated)</label>
-              <textarea id="m-squada" class="textarea" rows="2" placeholder="Aarav, Rohan, Kabir..."></textarea>
+              <div class="squad-label-row">
+                <label for="m-squada-input">Team A Playing XI (optional)</label>
+                <span class="squad-count tabular" id="m-squada-count">${countA} / 11</span>
+              </div>
+              <div class="squad-input-row">
+                <input id="m-squada-input" class="input" placeholder="Enter player name" autocomplete="off" />
+                <button type="button" class="btn btn-primary squad-add-btn" id="m-squada-add" aria-label="Add player to Team A" title="Add player">${icons.plus}</button>
+              </div>
+              <div class="squad-chips" id="m-squada-list">${renderSquadChips("A", state.newSquadA)}</div>
             </div>
             <div class="field">
-              <label for="m-squadb">Team B Squad (optional, comma-separated)</label>
-              <textarea id="m-squadb" class="textarea" rows="2" placeholder="Liam, Arjun, Noah..."></textarea>
+              <div class="squad-label-row">
+                <label for="m-squadb-input">Team B Playing XI (optional)</label>
+                <span class="squad-count tabular" id="m-squadb-count">${countB} / 11</span>
+              </div>
+              <div class="squad-input-row">
+                <input id="m-squadb-input" class="input" placeholder="Enter player name" autocomplete="off" />
+                <button type="button" class="btn btn-primary squad-add-btn" id="m-squadb-add" aria-label="Add player to Team B" title="Add player">${icons.plus}</button>
+              </div>
+              <div class="squad-chips" id="m-squadb-list">${renderSquadChips("B", state.newSquadB)}</div>
             </div>
           </div>
 
@@ -1903,10 +1942,134 @@
     if (state.route === "new") {
       const back = document.getElementById("back-home");
       if (back) back.onclick = () => navigate("/");
+
+      const cleanName = (raw) => String(raw || "").trim().replace(/\s+/g, " ").slice(0, 48);
+      const getMaxPlayers = () => {
+        const el = document.getElementById("m-players");
+        const val = Number(el ? el.value : 11);
+        if (!Number.isFinite(val)) return 11;
+        return Math.min(15, Math.max(2, Math.floor(val)));
+      };
+
+      const syncSquadUI = (teamKey) => {
+        const maxPlayers = getMaxPlayers();
+        const list = teamKey === "A" ? state.newSquadA : state.newSquadB;
+        const listEl = document.getElementById(teamKey === "A" ? "m-squada-list" : "m-squadb-list");
+        const countEl = document.getElementById(teamKey === "A" ? "m-squada-count" : "m-squadb-count");
+        const inputEl = document.getElementById(teamKey === "A" ? "m-squada-input" : "m-squadb-input");
+        const addBtn = document.getElementById(teamKey === "A" ? "m-squada-add" : "m-squadb-add");
+        const labelEl = document.querySelector(`label[for="${teamKey === "A" ? "m-squada-input" : "m-squadb-input"}"]`);
+
+        if (labelEl) {
+          labelEl.textContent = maxPlayers === 11
+            ? `Team ${teamKey} Playing XI (optional)`
+            : `Team ${teamKey} Squad (optional)`;
+        }
+        if (listEl) listEl.innerHTML = renderSquadChips(teamKey, list);
+        if (countEl) {
+          if (list.length > maxPlayers) {
+            const extra = list.length - maxPlayers;
+            countEl.textContent = `${list.length} / ${maxPlayers} · Remove ${extra}`;
+            countEl.className = "squad-count tabular over";
+          } else if (list.length === maxPlayers) {
+            countEl.textContent = `${list.length} / ${maxPlayers} · Full`;
+            countEl.className = "squad-count tabular full";
+          } else {
+            countEl.textContent = `${list.length} / ${maxPlayers}`;
+            countEl.className = "squad-count tabular";
+          }
+        }
+        const isFull = list.length >= maxPlayers;
+        if (inputEl) {
+          inputEl.disabled = isFull;
+          inputEl.placeholder = isFull
+            ? (maxPlayers === 11 ? "Playing XI full (11/11)" : `Squad full (${maxPlayers}/${maxPlayers})`)
+            : "Enter player name";
+        }
+        if (addBtn) {
+          addBtn.disabled = isFull;
+        }
+        if (listEl) {
+          listEl.querySelectorAll("[data-remove-squad]").forEach((btn) => {
+            btn.onclick = () => {
+              const key = btn.dataset.removeSquad;
+              const idx = Number(btn.dataset.removeIdx);
+              const target = key === "A" ? state.newSquadA : state.newSquadB;
+              if (idx >= 0 && idx < target.length) {
+                target.splice(idx, 1);
+                syncSquadUI(key);
+              }
+            };
+          });
+        }
+      };
+
+      const addDraftPlayer = (teamKey, silent = false) => {
+        const input = document.getElementById(teamKey === "A" ? "m-squada-input" : "m-squadb-input");
+        if (!input) return;
+        const name = cleanName(input.value);
+        if (!name) {
+          if (!silent && !input.disabled) input.focus();
+          return;
+        }
+        const maxPlayers = getMaxPlayers();
+        const list = teamKey === "A" ? state.newSquadA : state.newSquadB;
+        if (list.some((p) => p.toLowerCase() === name.toLowerCase())) {
+          if (!silent) toast(`${name} is already added to Team ${teamKey}.`, "error");
+          input.select();
+          return;
+        }
+        if (list.length >= maxPlayers) {
+          if (!silent) toast(`Team ${teamKey} already has ${maxPlayers} players (Players per Side limit).`, "error");
+          return;
+        }
+        list.push(name);
+        input.value = "";
+        syncSquadUI(teamKey);
+        if (!silent && list.length < maxPlayers) input.focus();
+      };
+
+      syncSquadUI("A");
+      syncSquadUI("B");
+
+      const playersPerSideInput = document.getElementById("m-players");
+      if (playersPerSideInput) {
+        playersPerSideInput.addEventListener("input", () => {
+          syncSquadUI("A");
+          syncSquadUI("B");
+        });
+      }
+
+      ["A", "B"].forEach((teamKey) => {
+        const addBtn = document.getElementById(teamKey === "A" ? "m-squada-add" : "m-squadb-add");
+        const input = document.getElementById(teamKey === "A" ? "m-squada-input" : "m-squadb-input");
+        if (addBtn) addBtn.onclick = () => addDraftPlayer(teamKey);
+        if (input) {
+          input.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              addDraftPlayer(teamKey);
+            }
+          });
+        }
+      });
+
       const form = document.getElementById("create-match-form");
       if (form) {
         form.onsubmit = async (e) => {
           e.preventDefault();
+          // Include any player name typed into the box but not yet clicked with '+'
+          addDraftPlayer("A", true);
+          addDraftPlayer("B", true);
+          const maxPlayers = getMaxPlayers();
+          if (state.newSquadA.length > maxPlayers) {
+            toast(`Team A has ${state.newSquadA.length} players, exceeding Players per Side (${maxPlayers}). Remove ${state.newSquadA.length - maxPlayers} player(s).`, "error");
+            return;
+          }
+          if (state.newSquadB.length > maxPlayers) {
+            toast(`Team B has ${state.newSquadB.length} players, exceeding Players per Side (${maxPlayers}). Remove ${state.newSquadB.length - maxPlayers} player(s).`, "error");
+            return;
+          }
           const team_a = document.getElementById("m-teama").value.trim();
           const team_b = document.getElementById("m-teamb").value.trim();
           const tossSel = document.getElementById("m-toss-winner").value;
@@ -1920,8 +2083,8 @@
             toss_winner: tossSel === "A" ? team_a : team_b,
             toss_decision: document.getElementById("m-toss-dec").value,
             title: document.getElementById("m-title").value.trim(),
-            squad_a: document.getElementById("m-squada").value.split(",").map((s) => s.trim()).filter(Boolean),
-            squad_b: document.getElementById("m-squadb").value.split(",").map((s) => s.trim()).filter(Boolean),
+            squad_a: state.newSquadA.slice(),
+            squad_b: state.newSquadB.slice(),
             striker: document.getElementById("m-striker").value.trim(),
             non_striker: document.getElementById("m-nonstriker").value.trim(),
             bowler: document.getElementById("m-bowler").value.trim(),
@@ -1935,6 +2098,8 @@
             state.activeDeviceCount = data.active_device_count;
             state.publicUrl = data.public_url;
             window.history.pushState(null, "", `/match/${data.match.id}`);
+            state.newSquadA = [];
+            state.newSquadB = [];
             state.route = "match";
             connectSSE(data.match.id);
             toast(`Match created! Code: ${data.match.match_code}`, "success");
