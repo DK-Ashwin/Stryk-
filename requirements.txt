@@ -1,0 +1,2 @@
+# Stryk! has zero external dependencies (Python 3.10+ standard library + SQLite).
+
