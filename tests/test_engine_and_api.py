@@ -451,6 +451,125 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertIn("11 players", err["error"])
 
+    def test_impact_sub_lifecycle_rules_undo_and_pdf(self):
+        client = APIClient(self.base_url)
+        xi_a = [f"A{i}" for i in range(1, 12)]
+        xi_b = [f"B{i}" for i in range(1, 12)]
+        subs_a = ["ASub1", "ASub2", "ASub3", "ASub4"]
+
+        # Reject 5th impact sub (exceeds 15-member squad for 11-a-side)
+        code, err = client.request(
+            "POST",
+            "/api/matches",
+            {
+                "team_a": "Alpha",
+                "team_b": "Beta",
+                "overs": 4,
+                "players_per_side": 11,
+                "umpire_pin": "2468",
+                "squad_a": xi_a,
+                "squad_b": xi_b,
+                "impact_subs_a": subs_a + ["ASub5"],
+            },
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("4 Impact Subs", err["error"])
+
+        # Create valid 15-member squad (11 XI + 4 Impact Subs)
+        code, created = client.request(
+            "POST",
+            "/api/matches",
+            {
+                "team_a": "Alpha",
+                "team_b": "Beta",
+                "overs": 4,
+                "players_per_side": 11,
+                "umpire_pin": "2468",
+                "squad_a": xi_a,
+                "squad_b": xi_b,
+                "impact_subs_a": subs_a,
+                "impact_subs_b": ["BSub1"],
+                "striker": "A1",
+                "non_striker": "A2",
+                "bowler": "B1",
+            },
+        )
+        self.assertEqual(code, 201)
+        mid = created["match"]["id"]
+        self.assertEqual(len(created["match"]["impact_subs_a"]), 4)
+        self.assertEqual(created["match"]["innings"][0]["max_wickets"], 10)
+
+        # Cannot replace A1 while currently at the crease
+        code, err = client.request(
+            "POST",
+            f"/api/matches/{mid}/events",
+            {"event_type": "impact_sub", "payload": {"team": "A", "player_in": "ASub1", "player_out": "A1"}},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("at the crease", err["error"])
+
+        # Bowl 1 legal ball -> cannot replace bowler B1 mid-over
+        code, _ = client.request(
+            "POST",
+            f"/api/matches/{mid}/events",
+            {"event_type": "ball", "payload": {"bat_runs": 1}},
+        )
+        self.assertEqual(code, 200)
+        code, err = client.request(
+            "POST",
+            f"/api/matches/{mid}/events",
+            {"event_type": "impact_sub", "payload": {"team": "B", "player_in": "BSub1", "player_out": "B1"}},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("mid-over", err["error"])
+
+        # Dismiss A1 (now not at crease) and bring in A3
+        code, _ = client.request(
+            "POST",
+            f"/api/matches/{mid}/events",
+            {"event_type": "ball", "payload": {"is_wicket": True, "wicket_kind": "bowled", "out_batter": "A2", "next_batter": "A3"}},
+        )
+        self.assertEqual(code, 200)
+
+        # Valid Impact Sub: ASub1 replaces dismissed A2 (max_wickets stays 10)
+        code, sub_res = client.request(
+            "POST",
+            f"/api/matches/{mid}/events",
+            {"event_type": "impact_sub", "payload": {"team": "A", "player_in": "ASub1", "player_out": "A2"}},
+        )
+        self.assertEqual(code, 200)
+        m = sub_res["match"]
+        self.assertIn("ASub1", m["squad_a"])
+        self.assertNotIn("A2", m["squad_a"])
+        self.assertNotIn("ASub1", m["impact_subs_a"])
+        self.assertEqual(m["impact_used"]["A"]["player_in"], "ASub1")
+        self.assertEqual(m["impact_used"]["A"]["player_out"], "A2")
+        self.assertEqual(m["innings"][0]["max_wickets"], 10)
+        a2_row = next(b for b in m["innings"][0]["batters_list"] if b["name"] == "A2")
+        self.assertTrue(a2_row["is_impact_out"])
+
+        # Team A cannot use a second Impact Sub
+        code, err = client.request(
+            "POST",
+            f"/api/matches/{mid}/events",
+            {"event_type": "impact_sub", "payload": {"team": "A", "player_in": "ASub2", "player_out": "A11"}},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("already used", err["error"])
+
+        # PDF contains Impact Sub summary and [IMP OUT] tag
+        pdf = build_match_pdf(m)
+        self.assertIn(b"IMPACT SUBS", pdf)
+        self.assertIn(b"ASub1 IN for A2", pdf)
+        self.assertIn(b"IMP OUT", pdf)
+
+        # Undo restores ASub1 back to bench and frees Impact Sub slot
+        code, undone = client.request("POST", f"/api/matches/{mid}/undo", {})
+        self.assertEqual(code, 200)
+        self.assertIsNone(undone["match"]["impact_used"]["A"])
+        self.assertIn("ASub1", undone["match"]["impact_subs_a"])
+        self.assertIn("A2", undone["match"]["squad_a"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -178,6 +178,8 @@ class StrykStore:
                         toss_decision TEXT NOT NULL,
                         squad_a TEXT NOT NULL DEFAULT '[]',
                         squad_b TEXT NOT NULL DEFAULT '[]',
+                        impact_subs_a TEXT NOT NULL DEFAULT '[]',
+                        impact_subs_b TEXT NOT NULL DEFAULT '[]',
                         umpire_pin_hash TEXT NOT NULL,
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
@@ -232,6 +234,12 @@ class StrykStore:
                         ON handoff_links(match_id);
                     """
                 )
+                # Lightweight migration for existing databases
+                existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(matches)").fetchall()}
+                if "impact_subs_a" not in existing_cols:
+                    conn.execute("ALTER TABLE matches ADD COLUMN impact_subs_a TEXT NOT NULL DEFAULT '[]'")
+                if "impact_subs_b" not in existing_cols:
+                    conn.execute("ALTER TABLE matches ADD COLUMN impact_subs_b TEXT NOT NULL DEFAULT '[]'")
             finally:
                 conn.close()
 
@@ -249,6 +257,8 @@ class StrykStore:
             "toss_decision": row["toss_decision"],
             "squad_a": json.loads(row["squad_a"] or "[]"),
             "squad_b": json.loads(row["squad_b"] or "[]"),
+            "impact_subs_a": json.loads(row["impact_subs_a"] or "[]") if "impact_subs_a" in row.keys() else [],
+            "impact_subs_b": json.loads(row["impact_subs_b"] or "[]") if "impact_subs_b" in row.keys() else [],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -388,6 +398,16 @@ class StrykStore:
         if len(squad_b) > players_per_side:
             raise ValueError(f"{team_b} cannot have more than {players_per_side} players (Players per Side limit).")
 
+        max_impact = max(0, 15 - players_per_side)
+        xi_a_lower = {p.lower() for p in squad_a}
+        xi_b_lower = {p.lower() for p in squad_b}
+        impact_subs_a = [p for p in _clean_squad(data.get("impact_subs_a")) if p.lower() not in xi_a_lower]
+        impact_subs_b = [p for p in _clean_squad(data.get("impact_subs_b")) if p.lower() not in xi_b_lower]
+        if len(impact_subs_a) > max_impact:
+            raise ValueError(f"{team_a} cannot have more than {max_impact} Impact Sub{'s' if max_impact != 1 else ''} (max 15-member squad).")
+        if len(impact_subs_b) > max_impact:
+            raise ValueError(f"{team_b} cannot have more than {max_impact} Impact Sub{'s' if max_impact != 1 else ''} (max 15-member squad).")
+
         venue = normalize_name(data.get("venue", ""))
         title = normalize_name(data.get("title", "")) or f"{team_a} vs {team_b}"
 
@@ -410,8 +430,9 @@ class StrykStore:
                     INSERT INTO matches (
                         id, match_code, title, venue, team_a, team_b, overs,
                         players_per_side, toss_winner, toss_decision,
-                        squad_a, squad_b, umpire_pin_hash, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        squad_a, squad_b, impact_subs_a, impact_subs_b,
+                        umpire_pin_hash, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         match_id,
@@ -426,6 +447,8 @@ class StrykStore:
                         toss_decision,
                         json.dumps(squad_a),
                         json.dumps(squad_b),
+                        json.dumps(impact_subs_a),
+                        json.dumps(impact_subs_b),
                         hash_pin(pin),
                         now,
                         now,
@@ -478,6 +501,8 @@ class StrykStore:
                 "umpire_pin": demo_pin,
                 "squad_a": ["Aarav Mehta", "Rohan Iyer", "Kabir Nair", "Dev Patel", "Vikram Rao", "Siddharth Sen", "Nikhil Verma"],
                 "squad_b": ["Liam Brooks", "Arjun Sharma", "Noah Reid", "Karan Gill", "Sam Carter", "Omar Malik", "Zain Ali"],
+                "impact_subs_a": ["Harsh Kulkarni", "Yash Tiwari"],
+                "impact_subs_b": ["Ritesh Bose", "Daniel Roy"],
                 "striker": "Aarav Mehta",
                 "non_striker": "Rohan Iyer",
                 "bowler": "Liam Brooks",

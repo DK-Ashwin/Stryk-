@@ -731,6 +731,10 @@ def _draw_batting_table(pdf: _PDFCanvas, state: dict[str, Any], inn: dict[str, A
             if idx % 2 == 1:
                 pdf.fill_rect(MARGIN_X, y0, CONTENT_W, row_h, C_STRIPE)
             name = b["name"] + ("*" if not b.get("is_out") else "")
+            if b.get("is_impact_in"):
+                name += " [IMP IN]"
+            elif b.get("is_impact_out"):
+                name += " [IMP OUT]"
             dismissal = b.get("dismissal") or "not out"
             vals = [
                 (name, True, C_TEXT),
@@ -858,8 +862,13 @@ def _draw_bowling_table(pdf: _PDFCanvas, inn: dict[str, Any]) -> None:
             y0 = pdf.y - row_h
             if idx % 2 == 1:
                 pdf.fill_rect(MARGIN_X, y0, CONTENT_W, row_h, C_STRIPE)
+            bw_name = bw["name"]
+            if bw.get("is_impact_in"):
+                bw_name += " [IMP IN]"
+            elif bw.get("is_impact_out"):
+                bw_name += " [IMP OUT]"
             vals = [
-                (bw["name"], True, C_TEXT),
+                (bw_name, True, C_TEXT),
                 (bw.get("overs_display", "0.0"), False, C_TEXT),
                 (str(bw.get("maidens", 0)), False, C_MUTED),
                 (str(bw.get("runs", 0)), False, C_TEXT),
@@ -943,6 +952,45 @@ def _draw_overs_summary(pdf: _PDFCanvas, inn: dict[str, Any]) -> None:
     pdf.y -= 14.0
 
 
+def _draw_impact_subs(pdf: _PDFCanvas, state: dict[str, Any]) -> None:
+    impact_used = state.get("impact_used") or {}
+    used_a = impact_used.get("A")
+    used_b = impact_used.get("B")
+    bench_a = state.get("impact_subs_a") or []
+    bench_b = state.get("impact_subs_b") or []
+    if not used_a and not used_b and not bench_a and not bench_b:
+        return
+
+    rows: list[str] = []
+    for key, team_name, used, bench in (
+        ("A", state.get("team_a", "Team A"), used_a, bench_a),
+        ("B", state.get("team_b", "Team B"), used_b, bench_b),
+    ):
+        parts: list[str] = []
+        if used:
+            parts.append(
+                f"{used['player_in']} IN for {used['player_out']} (Inn {used['innings_number']}, {used['over']} ov)"
+            )
+        else:
+            parts.append("Not used")
+        if bench:
+            parts.append(f"Bench: {', '.join(bench)}")
+        rows.append(f"{team_name}: {'  |  '.join(parts)}")
+
+    wrapped_lines: list[str] = []
+    for r in rows:
+        wrapped_lines.extend(_wrap_text(r, CONTENT_W - 22.0, 7.8))
+
+    box_h = 22.0 + len(wrapped_lines) * 11.0
+    pdf.ensure_space(box_h + 10.0)
+    y0 = pdf.y - box_h
+    pdf.rounded_rect(MARGIN_X, y0, CONTENT_W, box_h, 4.0, fill=C_SURFACE, stroke=C_BORDER, line_w=0.6)
+    pdf.text(MARGIN_X + 10.0, y0 + box_h - 12.0, "IMPACT SUBS (15-MEMBER SQUAD)", 7.6, color=C_EMERALD_DARK, bold=True)
+    for i, line in enumerate(wrapped_lines):
+        pdf.text(MARGIN_X + 10.0, y0 + box_h - 24.5 - i * 11.0, line, 7.8, color=C_TEXT)
+    pdf.y = y0 - 12.0
+
+
 def _draw_notes(pdf: _PDFCanvas, state: dict[str, Any]) -> None:
     notes = state.get("notes") or []
     if not notes:
@@ -977,6 +1025,7 @@ def build_match_pdf(state: dict[str, Any]) -> bytes:
         _draw_bowling_table(pdf, inn)
         _draw_overs_summary(pdf, inn)
 
+    _draw_impact_subs(pdf, state)
     _draw_notes(pdf, state)
 
     return pdf.to_bytes()

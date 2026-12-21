@@ -1386,6 +1386,97 @@ table.score-table .num { text-align: right; font-variant-numeric: tabular-nums; 
   padding: 2px 0;
 }
 
+.impact-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.squad-chip.impact {
+  background: var(--amber-soft);
+  border-color: color-mix(in srgb, var(--amber) 40%, transparent);
+  color: var(--amber-text);
+}
+
+.squad-chip.impact .squad-chip-num,
+.squad-chip.impact .squad-chip-remove {
+  color: var(--amber-text);
+  opacity: 0.85;
+}
+
+.squad-chip.impact .squad-chip-remove:hover {
+  background: rgba(220, 38, 38, 0.14);
+  color: var(--red-text);
+  opacity: 1;
+}
+
+.imp-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+
+.imp-tag.in {
+  background: var(--emerald-soft);
+  color: var(--emerald-text);
+}
+
+.imp-tag.out {
+  background: var(--amber-soft);
+  color: var(--amber-text);
+}
+
+.impact-summary-card {
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+
+.impact-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.impact-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.impact-status-box {
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.78rem;
+}
+
+.impact-status-box.used {
+  background: var(--emerald-soft);
+  border-color: color-mix(in srgb, var(--emerald) 40%, transparent);
+  color: var(--emerald-text);
+}
+
 .warn-note {
   background: var(--amber-soft);
   color: var(--amber-text);

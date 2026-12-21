@@ -22,6 +22,8 @@
     modalCleanup: null,
     newSquadA: [],
     newSquadB: [],
+    newImpactA: [],
+    newImpactB: [],
   };
 
   document.documentElement.setAttribute("data-theme", state.theme);
@@ -267,6 +269,8 @@
       state.route = "new";
       state.newSquadA = [];
       state.newSquadB = [];
+      state.newImpactA = [];
+      state.newImpactB = [];
       render();
       return;
     }
@@ -488,6 +492,8 @@
             window.history.pushState(null, "", `/match/${data.match.id}`);
             state.newSquadA = [];
             state.newSquadB = [];
+            state.newImpactA = [];
+            state.newImpactB = [];
             state.route = "match";
             connectSSE(data.match.id);
           }
@@ -1141,15 +1147,23 @@
     });
   }
 
-  function openAddPlayerModal() {
+  function openAddPlayerModal(defaultTeam = "A", defaultRole = "playing") {
     const m = state.match;
+    const maxImpact = Math.max(0, 15 - (m.players_per_side || 11));
     const html = `
       <form id="add-player-form" class="form-grid" style="grid-template-columns:1fr;">
         <div class="field">
           <label for="ap-team">Team</label>
           <select id="ap-team" class="select">
-            <option value="A">${esc(m.team_a)}</option>
-            <option value="B">${esc(m.team_b)}</option>
+            <option value="A" ${defaultTeam === "A" ? "selected" : ""}>${esc(m.team_a)}</option>
+            <option value="B" ${defaultTeam === "B" ? "selected" : ""}>${esc(m.team_b)}</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ap-role">Squad Role</label>
+          <select id="ap-role" class="select">
+            <option value="playing" ${defaultRole === "playing" ? "selected" : ""}>Playing XI (max ${m.players_per_side || 11})</option>
+            <option value="impact_sub" ${defaultRole === "impact_sub" ? "selected" : ""} ${maxImpact === 0 ? "disabled" : ""}>Impact Sub / Bench (max ${maxImpact})</option>
           </select>
         </div>
         <div class="field">
@@ -1162,12 +1176,129 @@
     openModal("Add Player to Squad", html, "", () => {
       document.getElementById("add-player-form").onsubmit = async (e) => {
         e.preventDefault();
+        const role = document.getElementById("ap-role").value;
         const res = await sendEvent("add_player", {
           team: document.getElementById("ap-team").value,
           name: document.getElementById("ap-name").value.trim(),
+          role,
         });
         if (res) {
-          toast("Player added to squad", "success");
+          toast(role === "impact_sub" ? "Impact Sub added to bench" : "Player added to Playing XI", "success");
+          closeModal();
+        }
+      };
+    });
+  }
+
+  function openImpactSubModal() {
+    const m = state.match;
+    const usedA = (m.impact_used && m.impact_used.A) || null;
+    const usedB = (m.impact_used && m.impact_used.B) || null;
+    const benchA = m.impact_subs_a || [];
+    const benchB = m.impact_subs_b || [];
+    const inn = activeInnings();
+
+    const defaultTeam = !usedA && benchA.length ? "A" : (!usedB && benchB.length ? "B" : (!usedA ? "A" : "B"));
+
+    const buildBody = (teamKey) => {
+      const teamName = teamKey === "A" ? m.team_a : m.team_b;
+      const used = teamKey === "A" ? usedA : usedB;
+      const bench = teamKey === "A" ? benchA : benchB;
+      const xi = teamKey === "A" ? (m.squad_a || []) : (m.squad_b || []);
+
+      if (used) {
+        return `
+          <div class="info-note">
+            <strong>${esc(teamName)} already used their Impact Sub:</strong><br/>
+            <strong>${esc(used.player_in)}</strong> replaced <strong>${esc(used.player_out)}</strong> (Innings ${used.innings_number}, ${esc(used.over)} ov).
+          </div>
+        `;
+      }
+      if (!bench.length) {
+        return `
+          <div class="warn-note">
+            <strong>No Impact Subs listed on ${esc(teamName)}'s bench.</strong>
+            Add a substitute from the 15-member squad first.
+          </div>
+          <button type="button" class="btn btn-primary btn-block mt-2" id="imp-add-bench-btn">${icons.plus} Add Impact Sub to ${esc(teamName)}</button>
+        `;
+      }
+      if (!xi.length) {
+        return `<div class="warn-note">Add Playing XI players for ${esc(teamName)} before making an Impact Substitution.</div>`;
+      }
+
+      const outOptions = xi.map((p) => {
+        const atCrease = inn.status === "in_progress" && inn.batting_team === teamName && (p === inn.striker || p === inn.non_striker);
+        const midOver = inn.status === "in_progress" && inn.bowling_team === teamName && p === inn.current_bowler && inn.current_over_legal_balls > 0 && !inn.needs_new_bowler;
+        const note = atCrease ? " (at crease)" : (midOver ? " (mid-over)" : "");
+        return `<option value="${esc(p)}" ${atCrease || midOver ? "disabled" : ""}>${esc(p)}${note}</option>`;
+      }).join("");
+
+      return `
+        <div class="field">
+          <label for="imp-in">Incoming Impact Sub (from bench)</label>
+          <select id="imp-in" class="select">
+            ${bench.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label for="imp-out">Outgoing Playing XI Player</label>
+          <select id="imp-out" class="select">${outOptions}</select>
+          <span class="hint">1 Impact Sub per team per match. Replaces the outgoing player without changing the wicket limit (${(m.players_per_side || 11) - 1} wkts).</span>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">Confirm Impact Sub</button>
+      `;
+    };
+
+    const html = `
+      <div class="impact-status-grid">
+        <div class="impact-status-box ${usedA ? "used" : ""}">
+          <strong>${esc(m.team_a)}</strong>
+          <div>${usedA ? `Used: ${esc(usedA.player_in)} for ${esc(usedA.player_out)}` : `Available · ${benchA.length} on bench`}</div>
+        </div>
+        <div class="impact-status-box ${usedB ? "used" : ""}">
+          <strong>${esc(m.team_b)}</strong>
+          <div>${usedB ? `Used: ${esc(usedB.player_in)} for ${esc(usedB.player_out)}` : `Available · ${benchB.length} on bench`}</div>
+        </div>
+      </div>
+      <form id="impact-sub-form" class="form-grid" style="grid-template-columns:1fr;">
+        <div class="field">
+          <label for="imp-team">Team</label>
+          <select id="imp-team" class="select">
+            <option value="A" ${defaultTeam === "A" ? "selected" : ""}>${esc(m.team_a)}</option>
+            <option value="B" ${defaultTeam === "B" ? "selected" : ""}>${esc(m.team_b)}</option>
+          </select>
+        </div>
+        <div id="imp-dynamic" style="display:flex;flex-direction:column;gap:12px;">
+          ${buildBody(defaultTeam)}
+        </div>
+      </form>
+    `;
+
+    openModal("Impact Sub (15-Member Squad)", html, "", () => {
+      const teamSel = document.getElementById("imp-team");
+      const dyn = document.getElementById("imp-dynamic");
+      const wireAddBench = () => {
+        const b = document.getElementById("imp-add-bench-btn");
+        if (b) b.onclick = () => openAddPlayerModal(teamSel.value, "impact_sub");
+      };
+      wireAddBench();
+      teamSel.onchange = () => {
+        dyn.innerHTML = buildBody(teamSel.value);
+        wireAddBench();
+      };
+      document.getElementById("impact-sub-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const inEl = document.getElementById("imp-in");
+        const outEl = document.getElementById("imp-out");
+        if (!inEl || !outEl) return;
+        const res = await sendEvent("impact_sub", {
+          team: teamSel.value,
+          player_in: inEl.value,
+          player_out: outEl.value,
+        });
+        if (res) {
+          toast(`Impact Sub complete: ${inEl.value} replaces ${outEl.value}`, "success");
           closeModal();
         }
       };
@@ -1280,17 +1411,17 @@
     `;
   }
 
-  function renderSquadChips(teamKey, players) {
+  function renderSquadChips(teamKey, players, isImpact = false) {
     if (!players.length) {
-      return `<span class="squad-empty">No players added yet (optional).</span>`;
+      return `<span class="squad-empty">${isImpact ? "No Impact Subs added (optional)." : "No players added yet (optional)."}</span>`;
     }
     return players
       .map(
         (name, idx) => `
-          <span class="squad-chip">
+          <span class="squad-chip ${isImpact ? "impact" : ""}">
             <span class="squad-chip-num tabular">${idx + 1}.</span>
             <span class="squad-chip-name" title="${esc(name)}">${esc(name)}</span>
-            <button type="button" class="squad-chip-remove" data-remove-squad="${teamKey}" data-remove-idx="${idx}" aria-label="Remove ${esc(name)}" title="Remove ${esc(name)}">&times;</button>
+            <button type="button" class="squad-chip-remove" data-remove-squad="${teamKey}" data-remove-role="${isImpact ? "impact" : "playing"}" data-remove-idx="${idx}" aria-label="Remove ${esc(name)}" title="Remove ${esc(name)}">&times;</button>
           </span>
         `
       )
@@ -1300,6 +1431,8 @@
   function renderNewMatch() {
     const countA = state.newSquadA.length;
     const countB = state.newSquadB.length;
+    const impCountA = state.newImpactA.length;
+    const impCountB = state.newImpactB.length;
     return `
       ${renderTopbar()}
       <main class="container-narrow">
@@ -1362,6 +1495,17 @@
                 <button type="button" class="btn btn-primary squad-add-btn" id="m-squada-add" aria-label="Add player to Team A" title="Add player">${icons.plus}</button>
               </div>
               <div class="squad-chips" id="m-squada-list">${renderSquadChips("A", state.newSquadA)}</div>
+              <div class="impact-section">
+                <div class="squad-label-row">
+                  <label for="m-impacta-input" style="font-size:0.78rem;color:var(--text-muted);">Impact Subs · Bench (optional)</label>
+                  <span class="squad-count tabular" id="m-impacta-count">${impCountA} / 4</span>
+                </div>
+                <div class="squad-input-row">
+                  <input id="m-impacta-input" class="input" placeholder="Enter impact sub name" autocomplete="off" />
+                  <button type="button" class="btn squad-add-btn" id="m-impacta-add" aria-label="Add Impact Sub to Team A" title="Add Impact Sub">${icons.plus}</button>
+                </div>
+                <div class="squad-chips" id="m-impacta-list">${renderSquadChips("A", state.newImpactA, true)}</div>
+              </div>
             </div>
             <div class="field">
               <div class="squad-label-row">
@@ -1373,6 +1517,20 @@
                 <button type="button" class="btn btn-primary squad-add-btn" id="m-squadb-add" aria-label="Add player to Team B" title="Add player">${icons.plus}</button>
               </div>
               <div class="squad-chips" id="m-squadb-list">${renderSquadChips("B", state.newSquadB)}</div>
+              <div class="impact-section">
+                <div class="squad-label-row">
+                  <label for="m-impactb-input" style="font-size:0.78rem;color:var(--text-muted);">Impact Subs · Bench (optional)</label>
+                  <span class="squad-count tabular" id="m-impactb-count">${impCountB} / 4</span>
+                </div>
+                <div class="squad-input-row">
+                  <input id="m-impactb-input" class="input" placeholder="Enter impact sub name" autocomplete="off" />
+                  <button type="button" class="btn squad-add-btn" id="m-impactb-add" aria-label="Add Impact Sub to Team B" title="Add Impact Sub">${icons.plus}</button>
+                </div>
+                <div class="squad-chips" id="m-impactb-list">${renderSquadChips("B", state.newImpactB, true)}</div>
+              </div>
+            </div>
+            <div class="field span-2" style="margin-top:-6px;">
+              <span class="hint" id="m-squad-hint">Each team can register up to a 15-member squad: Playing XI (on field) + optional Impact Subs (bench). Each team may use 1 Impact Sub during the match.</span>
             </div>
           </div>
 
@@ -1762,6 +1920,7 @@
           <button class="btn btn-sm" id="chg-bowler-btn" ${inn.status === "in_progress" ? "" : "disabled"}>Change Bowler</button>
           <button class="btn btn-sm" id="adj-overs-btn" ${inn.status === "in_progress" ? "" : "disabled"}>Adjust Overs</button>
           <button class="btn btn-sm" id="add-player-btn" ${m.status !== "completed" ? "" : "disabled"}>Add Player</button>
+          <button class="btn btn-sm" id="impact-sub-btn" ${m.status !== "completed" ? "" : "disabled"}>Impact Sub</button>
           <button class="btn btn-sm btn-danger" id="end-inn-btn" ${inn.status === "in_progress" ? "" : "disabled"}>End Innings</button>
         </div>
       </aside>
@@ -1792,7 +1951,7 @@
                 ? inn.batters_list.map((b) => `
                     <tr>
                       <td>
-                        <strong>${esc(b.name)}${b.is_striker ? "*" : ""}</strong>
+                        <strong>${esc(b.name)}${b.is_striker ? "*" : ""}</strong>${b.is_impact_in ? `<span class="imp-tag in">IMP IN</span>` : ""}${b.is_impact_out ? `<span class="imp-tag out">IMP OUT</span>` : ""}
                         <span class="dismissal-sub">${esc(b.dismissal)}</span>
                       </td>
                       <td class="num"><strong>${b.runs}</strong></td>
@@ -1826,7 +1985,7 @@
               ${inn.bowlers_list.length
                 ? inn.bowlers_list.map((bw) => `
                     <tr>
-                      <td><strong>${esc(bw.name)}${bw.is_current ? "*" : ""}</strong></td>
+                      <td><strong>${esc(bw.name)}${bw.is_current ? "*" : ""}</strong>${bw.is_impact_in ? `<span class="imp-tag in">IMP IN</span>` : ""}${bw.is_impact_out ? `<span class="imp-tag out">IMP OUT</span>` : ""}</td>
                       <td class="num">${esc(bw.overs_display)}</td>
                       <td class="num">${bw.maidens}</td>
                       <td class="num">${bw.runs}</td>
@@ -1839,7 +1998,33 @@
           </table>
         </div>
       </div>
-    `).join("");
+    `).join("") + renderImpactSummaryCard(m);
+  }
+
+  function renderImpactSummaryCard(m) {
+    const usedA = (m.impact_used && m.impact_used.A) || null;
+    const usedB = (m.impact_used && m.impact_used.B) || null;
+    const benchA = m.impact_subs_a || [];
+    const benchB = m.impact_subs_b || [];
+    if (!usedA && !usedB && !benchA.length && !benchB.length) return "";
+    const row = (teamName, used, bench) => `
+      <div class="impact-summary-row">
+        <div>
+          <strong>${esc(teamName)}:</strong>
+          ${used
+            ? `<span class="imp-tag in">IMP IN</span> <strong>${esc(used.player_in)}</strong> replaced <strong>${esc(used.player_out)}</strong> <span class="muted">(Inn ${used.innings_number}, ${esc(used.over)} ov)</span>`
+            : `<span class="muted">Not used</span>`}
+        </div>
+        ${bench.length ? `<div class="small muted">Bench: ${esc(bench.join(", "))}</div>` : ""}
+      </div>
+    `;
+    return `
+      <div class="impact-summary-card">
+        <div class="small" style="font-weight:750;text-transform:uppercase;color:var(--text-muted);">Impact Subs</div>
+        ${row(m.team_a, usedA, benchA)}
+        ${row(m.team_b, usedB, benchB)}
+      </div>
+    `;
   }
 
   function renderOversTab(m) {
@@ -1953,19 +2138,23 @@
 
       const syncSquadUI = (teamKey) => {
         const maxPlayers = getMaxPlayers();
+        const maxImpact = Math.max(0, 15 - maxPlayers);
         const list = teamKey === "A" ? state.newSquadA : state.newSquadB;
-        const listEl = document.getElementById(teamKey === "A" ? "m-squada-list" : "m-squadb-list");
-        const countEl = document.getElementById(teamKey === "A" ? "m-squada-count" : "m-squadb-count");
-        const inputEl = document.getElementById(teamKey === "A" ? "m-squada-input" : "m-squadb-input");
-        const addBtn = document.getElementById(teamKey === "A" ? "m-squada-add" : "m-squadb-add");
-        const labelEl = document.querySelector(`label[for="${teamKey === "A" ? "m-squada-input" : "m-squadb-input"}"]`);
+        const impList = teamKey === "A" ? state.newImpactA : state.newImpactB;
+        const lower = teamKey.toLowerCase();
+
+        const listEl = document.getElementById(`m-squad${lower}-list`);
+        const countEl = document.getElementById(`m-squad${lower}-count`);
+        const inputEl = document.getElementById(`m-squad${lower}-input`);
+        const addBtn = document.getElementById(`m-squad${lower}-add`);
+        const labelEl = document.querySelector(`label[for="m-squad${lower}-input"]`);
 
         if (labelEl) {
           labelEl.textContent = maxPlayers === 11
             ? `Team ${teamKey} Playing XI (optional)`
             : `Team ${teamKey} Squad (optional)`;
         }
-        if (listEl) listEl.innerHTML = renderSquadChips(teamKey, list);
+        if (listEl) listEl.innerHTML = renderSquadChips(teamKey, list, false);
         if (countEl) {
           if (list.length > maxPlayers) {
             const extra = list.length - maxPlayers;
@@ -1986,26 +2175,67 @@
             ? (maxPlayers === 11 ? "Playing XI full (11/11)" : `Squad full (${maxPlayers}/${maxPlayers})`)
             : "Enter player name";
         }
-        if (addBtn) {
-          addBtn.disabled = isFull;
+        if (addBtn) addBtn.disabled = isFull;
+
+        // Impact Subs bench UI
+        const impListEl = document.getElementById(`m-impact${lower}-list`);
+        const impCountEl = document.getElementById(`m-impact${lower}-count`);
+        const impInputEl = document.getElementById(`m-impact${lower}-input`);
+        const impAddBtn = document.getElementById(`m-impact${lower}-add`);
+
+        if (impListEl) impListEl.innerHTML = renderSquadChips(teamKey, impList, true);
+        if (impCountEl) {
+          if (impList.length > maxImpact) {
+            const extra = impList.length - maxImpact;
+            impCountEl.textContent = `${impList.length} / ${maxImpact} · Remove ${extra}`;
+            impCountEl.className = "squad-count tabular over";
+          } else if (maxImpact > 0 && impList.length === maxImpact) {
+            impCountEl.textContent = `${impList.length} / ${maxImpact} · Full`;
+            impCountEl.className = "squad-count tabular full";
+          } else {
+            impCountEl.textContent = `${impList.length} / ${maxImpact}`;
+            impCountEl.className = "squad-count tabular";
+          }
         }
-        if (listEl) {
-          listEl.querySelectorAll("[data-remove-squad]").forEach((btn) => {
+        const impFull = impList.length >= maxImpact;
+        if (impInputEl) {
+          impInputEl.disabled = impFull;
+          impInputEl.placeholder = maxImpact === 0
+            ? "No slots (15/15 on field)"
+            : (impFull ? `Bench full (${maxImpact}/${maxImpact})` : "Enter impact sub name");
+        }
+        if (impAddBtn) impAddBtn.disabled = impFull;
+
+        const hintEl = document.getElementById("m-squad-hint");
+        if (hintEl) {
+          hintEl.textContent = maxImpact > 0
+            ? `Each team can register up to a 15-member squad: ${maxPlayers} Playing ${maxPlayers === 11 ? "XI" : "players"} + up to ${maxImpact} Impact Sub${maxImpact === 1 ? "" : "s"} (bench). Each team may use 1 Impact Sub during the match.`
+            : `All 15 squad slots are assigned to the playing side — no Impact Sub slots remaining.`;
+        }
+
+        [listEl, impListEl].forEach((container) => {
+          if (!container) return;
+          container.querySelectorAll("[data-remove-squad]").forEach((btn) => {
             btn.onclick = () => {
               const key = btn.dataset.removeSquad;
+              const role = btn.dataset.removeRole;
               const idx = Number(btn.dataset.removeIdx);
-              const target = key === "A" ? state.newSquadA : state.newSquadB;
+              const target = role === "impact"
+                ? (key === "A" ? state.newImpactA : state.newImpactB)
+                : (key === "A" ? state.newSquadA : state.newSquadB);
               if (idx >= 0 && idx < target.length) {
                 target.splice(idx, 1);
                 syncSquadUI(key);
               }
             };
           });
-        }
+        });
       };
 
-      const addDraftPlayer = (teamKey, silent = false) => {
-        const input = document.getElementById(teamKey === "A" ? "m-squada-input" : "m-squadb-input");
+      const addDraftPlayer = (teamKey, role = "playing", silent = false) => {
+        const lower = teamKey.toLowerCase();
+        const isImpact = role === "impact";
+        const input = document.getElementById(isImpact ? `m-impact${lower}-input` : `m-squad${lower}-input`);
         if (!input) return;
         const name = cleanName(input.value);
         if (!name) {
@@ -2013,20 +2243,37 @@
           return;
         }
         const maxPlayers = getMaxPlayers();
-        const list = teamKey === "A" ? state.newSquadA : state.newSquadB;
-        if (list.some((p) => p.toLowerCase() === name.toLowerCase())) {
-          if (!silent) toast(`${name} is already added to Team ${teamKey}.`, "error");
+        const maxImpact = Math.max(0, 15 - maxPlayers);
+        const xiList = teamKey === "A" ? state.newSquadA : state.newSquadB;
+        const impList = teamKey === "A" ? state.newImpactA : state.newImpactB;
+        const target = isImpact ? impList : xiList;
+        const limit = isImpact ? maxImpact : maxPlayers;
+
+        if (xiList.some((p) => p.toLowerCase() === name.toLowerCase())) {
+          if (!silent) toast(`${name} is already in Team ${teamKey}'s Playing XI.`, "error");
           input.select();
           return;
         }
-        if (list.length >= maxPlayers) {
-          if (!silent) toast(`Team ${teamKey} already has ${maxPlayers} players (Players per Side limit).`, "error");
+        if (impList.some((p) => p.toLowerCase() === name.toLowerCase())) {
+          if (!silent) toast(`${name} is already on Team ${teamKey}'s Impact Sub bench.`, "error");
+          input.select();
           return;
         }
-        list.push(name);
+        if (target.length >= limit) {
+          if (!silent) {
+            toast(
+              isImpact
+                ? `Team ${teamKey} already has ${limit} Impact Sub${limit === 1 ? "" : "s"} (max 15-member squad).`
+                : `Team ${teamKey} already has ${limit} players (Players per Side limit).`,
+              "error"
+            );
+          }
+          return;
+        }
+        target.push(name);
         input.value = "";
         syncSquadUI(teamKey);
-        if (!silent && list.length < maxPlayers) input.focus();
+        if (!silent && target.length < limit) input.focus();
       };
 
       syncSquadUI("A");
@@ -2041,17 +2288,22 @@
       }
 
       ["A", "B"].forEach((teamKey) => {
-        const addBtn = document.getElementById(teamKey === "A" ? "m-squada-add" : "m-squadb-add");
-        const input = document.getElementById(teamKey === "A" ? "m-squada-input" : "m-squadb-input");
-        if (addBtn) addBtn.onclick = () => addDraftPlayer(teamKey);
-        if (input) {
-          input.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              addDraftPlayer(teamKey);
+        const lower = teamKey.toLowerCase();
+        [["playing", `m-squad${lower}-add`, `m-squad${lower}-input`], ["impact", `m-impact${lower}-add`, `m-impact${lower}-input`]].forEach(
+          ([role, btnId, inputId]) => {
+            const addBtn = document.getElementById(btnId);
+            const input = document.getElementById(inputId);
+            if (addBtn) addBtn.onclick = () => addDraftPlayer(teamKey, role);
+            if (input) {
+              input.addEventListener("keydown", (e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addDraftPlayer(teamKey, role);
+                }
+              });
             }
-          });
-        }
+          }
+        );
       });
 
       const form = document.getElementById("create-match-form");
@@ -2059,15 +2311,26 @@
         form.onsubmit = async (e) => {
           e.preventDefault();
           // Include any player name typed into the box but not yet clicked with '+'
-          addDraftPlayer("A", true);
-          addDraftPlayer("B", true);
+          addDraftPlayer("A", "playing", true);
+          addDraftPlayer("B", "playing", true);
+          addDraftPlayer("A", "impact", true);
+          addDraftPlayer("B", "impact", true);
           const maxPlayers = getMaxPlayers();
+          const maxImpact = Math.max(0, 15 - maxPlayers);
           if (state.newSquadA.length > maxPlayers) {
             toast(`Team A has ${state.newSquadA.length} players, exceeding Players per Side (${maxPlayers}). Remove ${state.newSquadA.length - maxPlayers} player(s).`, "error");
             return;
           }
           if (state.newSquadB.length > maxPlayers) {
             toast(`Team B has ${state.newSquadB.length} players, exceeding Players per Side (${maxPlayers}). Remove ${state.newSquadB.length - maxPlayers} player(s).`, "error");
+            return;
+          }
+          if (state.newImpactA.length > maxImpact) {
+            toast(`Team A has ${state.newImpactA.length} Impact Subs, exceeding the 15-member squad limit (${maxImpact} allowed).`, "error");
+            return;
+          }
+          if (state.newImpactB.length > maxImpact) {
+            toast(`Team B has ${state.newImpactB.length} Impact Subs, exceeding the 15-member squad limit (${maxImpact} allowed).`, "error");
             return;
           }
           const team_a = document.getElementById("m-teama").value.trim();
@@ -2085,6 +2348,8 @@
             title: document.getElementById("m-title").value.trim(),
             squad_a: state.newSquadA.slice(),
             squad_b: state.newSquadB.slice(),
+            impact_subs_a: state.newImpactA.slice(),
+            impact_subs_b: state.newImpactB.slice(),
             striker: document.getElementById("m-striker").value.trim(),
             non_striker: document.getElementById("m-nonstriker").value.trim(),
             bowler: document.getElementById("m-bowler").value.trim(),
@@ -2100,6 +2365,8 @@
             window.history.pushState(null, "", `/match/${data.match.id}`);
             state.newSquadA = [];
             state.newSquadB = [];
+            state.newImpactA = [];
+            state.newImpactB = [];
             state.route = "match";
             connectSSE(data.match.id);
             toast(`Match created! Code: ${data.match.match_code}`, "success");
@@ -2205,7 +2472,9 @@
         const adjOvers = document.getElementById("adj-overs-btn");
         if (adjOvers) adjOvers.onclick = openAdjustOversModal;
         const addPlayer = document.getElementById("add-player-btn");
-        if (addPlayer) addPlayer.onclick = openAddPlayerModal;
+        if (addPlayer) addPlayer.onclick = () => openAddPlayerModal();
+        const impactBtn = document.getElementById("impact-sub-btn");
+        if (impactBtn) impactBtn.onclick = openImpactSubModal;
         const endInn = document.getElementById("end-inn-btn");
         if (endInn) {
           endInn.onclick = async () => {

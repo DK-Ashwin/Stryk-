@@ -386,14 +386,61 @@ def validate_event(state: dict[str, Any], event_type: str, payload: dict[str, An
     if event_type == "add_player":
         team = payload.get("team")
         name = normalize_name(payload.get("name", ""))
+        role = (payload.get("role") or "playing").lower()
         if team not in {"A", "B"} or not name:
             return "Valid team and player name are required."
+        if role not in {"playing", "impact_sub"}:
+            return "Invalid player role."
         squad = state["squad_a"] if team == "A" else state["squad_b"]
+        bench = state["impact_subs_a"] if team == "A" else state["impact_subs_b"]
+        team_name = state["team_a"] if team == "A" else state["team_b"]
         max_players = int(state.get("players_per_side") or 11)
-        already_exists = any(p.lower() == name.lower() for p in squad)
-        if not already_exists and len(squad) >= max_players:
-            team_name = state["team_a"] if team == "A" else state["team_b"]
-            return f"{team_name} already has {max_players} players (Players per Side limit)."
+        max_bench = max(0, 15 - max_players)
+        if any(p.lower() == name.lower() for p in squad) or any(p.lower() == name.lower() for p in bench):
+            return f"{name} is already in {team_name}'s squad."
+        if role == "impact_sub":
+            if max_bench == 0:
+                return f"No Impact Sub slots available with {max_players} players per side (max 15-member squad)."
+            if len(bench) >= max_bench:
+                return f"{team_name} already has {max_bench} Impact Sub{'s' if max_bench != 1 else ''} (max 15-member squad)."
+        else:
+            if len(squad) >= max_players:
+                return f"{team_name} already has {max_players} players (Players per Side limit)."
+        return None
+
+    if event_type == "impact_sub":
+        if state["status"] == "completed":
+            return "Match is already completed."
+        team = payload.get("team")
+        if team not in {"A", "B"}:
+            return "Valid team (A or B) is required."
+        team_name = state["team_a"] if team == "A" else state["team_b"]
+        if state.get("impact_used", {}).get(team):
+            return f"{team_name} has already used their Impact Sub in this match."
+        player_in = normalize_name(payload.get("player_in", ""))
+        player_out = normalize_name(payload.get("player_out", ""))
+        if not player_in or not player_out:
+            return "Select both the incoming Impact Sub and the outgoing Playing XI player."
+        squad = state["squad_a"] if team == "A" else state["squad_b"]
+        bench = state["impact_subs_a"] if team == "A" else state["impact_subs_b"]
+        if not any(p.lower() == player_in.lower() for p in bench):
+            return f"{player_in} is not in {team_name}'s Impact Sub bench."
+        if not any(p.lower() == player_out.lower() for p in squad):
+            return f"{player_out} is not in {team_name}'s Playing XI."
+        if inn["status"] == "in_progress":
+            if inn["batting_team"] == team_name and player_out.lower() in {
+                (inn["striker"] or "").lower(),
+                (inn["non_striker"] or "").lower(),
+            }:
+                return f"Cannot replace {player_out} while currently at the crease."
+            if (
+                inn["bowling_team"] == team_name
+                and inn["current_bowler"]
+                and player_out.lower() == inn["current_bowler"].lower()
+                and inn["current_over_legal_balls"] > 0
+                and not inn["needs_new_bowler"]
+            ):
+                return f"Cannot replace {player_out} mid-over. Make the substitution at the end of the over."
         return None
 
     if event_type == "update_openers":
@@ -424,6 +471,8 @@ def replay_match(match_row: dict[str, Any], events: list[dict[str, Any]]) -> dic
 
     squad_a = list(match_row.get("squad_a") or [])
     squad_b = list(match_row.get("squad_b") or [])
+    impact_subs_a = list(match_row.get("impact_subs_a") or [])
+    impact_subs_b = list(match_row.get("impact_subs_b") or [])
 
     innings_list = [
         _new_innings(1, first_bat, first_bowl, overs, max_wickets, target=None)
@@ -438,10 +487,14 @@ def replay_match(match_row: dict[str, Any], events: list[dict[str, Any]]) -> dic
         "team_b": team_b,
         "overs": overs,
         "players_per_side": players_per_side,
+        "max_impact_subs": max(0, 15 - players_per_side),
         "toss_winner": toss_winner,
         "toss_decision": toss_decision,
         "squad_a": squad_a,
         "squad_b": squad_b,
+        "impact_subs_a": impact_subs_a,
+        "impact_subs_b": impact_subs_b,
+        "impact_used": {"A": None, "B": None},
         "created_at": match_row["created_at"],
         "updated_at": match_row["updated_at"],
         "status": "live",
@@ -460,10 +513,69 @@ def replay_match(match_row: dict[str, Any], events: list[dict[str, Any]]) -> dic
         state["version"] = seq
 
         if etype == "add_player":
-            team_list = state["squad_a"] if payload.get("team") == "A" else state["squad_b"]
+            team = payload.get("team")
+            role = (payload.get("role") or "playing").lower()
+            team_list = (
+                (state["impact_subs_a"] if team == "A" else state["impact_subs_b"])
+                if role == "impact_sub"
+                else (state["squad_a"] if team == "A" else state["squad_b"])
+            )
+            other_list = (
+                (state["squad_a"] if team == "A" else state["squad_b"])
+                if role == "impact_sub"
+                else (state["impact_subs_a"] if team == "A" else state["impact_subs_b"])
+            )
             name = normalize_name(payload.get("name", ""))
-            if name and name.lower() not in {p.lower() for p in team_list}:
+            if (
+                name
+                and name.lower() not in {p.lower() for p in team_list}
+                and name.lower() not in {p.lower() for p in other_list}
+            ):
                 team_list.append(name)
+            continue
+
+        if etype == "impact_sub":
+            team = payload.get("team")
+            if team in {"A", "B"}:
+                squad = state["squad_a"] if team == "A" else state["squad_b"]
+                bench = state["impact_subs_a"] if team == "A" else state["impact_subs_b"]
+                team_name = state["team_a"] if team == "A" else state["team_b"]
+                req_in = normalize_name(payload.get("player_in", ""))
+                req_out = normalize_name(payload.get("player_out", ""))
+                actual_in = next((p for p in bench if p.lower() == req_in.lower()), None)
+                out_idx = next((i for i, p in enumerate(squad) if p.lower() == req_out.lower()), None)
+                if actual_in and out_idx is not None:
+                    actual_out = squad[out_idx]
+                    squad[out_idx] = actual_in
+                    bench[:] = [p for p in bench if p.lower() != actual_in.lower()]
+                    inn = state["innings"][state["current_innings_index"]]
+                    if (
+                        inn["status"] == "in_progress"
+                        and inn["bowling_team"] == team_name
+                        and inn["current_bowler"]
+                        and inn["current_bowler"].lower() == actual_out.lower()
+                    ):
+                        inn["current_bowler"] = None
+                    over_txt = format_overs(inn["legal_balls"])
+                    state["impact_used"][team] = {
+                        "team": team,
+                        "team_name": team_name,
+                        "player_in": actual_in,
+                        "player_out": actual_out,
+                        "innings_number": inn["number"],
+                        "over": over_txt,
+                        "seq": seq,
+                    }
+                    inn["commentary"].insert(
+                        0,
+                        {
+                            "seq": seq,
+                            "over": over_txt,
+                            "label": "SUB",
+                            "text": f"IMPACT SUB ({team_name}): {actual_in} replaces {actual_out}",
+                            "kind": "info",
+                        },
+                    )
             continue
 
         if etype == "note":
@@ -659,6 +771,21 @@ def replay_match(match_row: dict[str, Any], events: list[dict[str, Any]]) -> dic
         inn["projected_score"] = (
             round(inn["run_rate"] * inn["max_overs"]) if inn["legal_balls"] >= 6 else None
         )
+        # Build team-scoped lookup sets for Impact Sub tags
+        bat_impact_in: set[str] = set()
+        bat_impact_out: set[str] = set()
+        bowl_impact_in: set[str] = set()
+        bowl_impact_out: set[str] = set()
+        for info in (state.get("impact_used") or {}).values():
+            if not info:
+                continue
+            if info["team_name"] == inn["batting_team"]:
+                bat_impact_in.add(info["player_in"].lower())
+                bat_impact_out.add(info["player_out"].lower())
+            if info["team_name"] == inn["bowling_team"]:
+                bowl_impact_in.add(info["player_in"].lower())
+                bowl_impact_out.add(info["player_out"].lower())
+
         # Batter table list
         batters_list = []
         for name in inn["batter_order"]:
@@ -666,6 +793,8 @@ def replay_match(match_row: dict[str, Any], events: list[dict[str, Any]]) -> dic
             b["strike_rate"] = safe_strike_rate(b["runs"], b["balls"])
             b["is_striker"] = name == inn["striker"] and inn["status"] == "in_progress"
             b["is_non_striker"] = name == inn["non_striker"] and inn["status"] == "in_progress"
+            b["is_impact_in"] = name.lower() in bat_impact_in
+            b["is_impact_out"] = name.lower() in bat_impact_out
             batters_list.append(b)
         inn["batters_list"] = batters_list
         # Bowler table list
@@ -675,6 +804,8 @@ def replay_match(match_row: dict[str, Any], events: list[dict[str, Any]]) -> dic
             bw["overs_display"] = format_overs(bw["legal_balls"])
             bw["economy"] = safe_rate(bw["runs"], bw["legal_balls"])
             bw["is_current"] = name == inn["current_bowler"] and inn["status"] == "in_progress"
+            bw["is_impact_in"] = name.lower() in bowl_impact_in
+            bw["is_impact_out"] = name.lower() in bowl_impact_out
             bowlers_list.append(bw)
         inn["bowlers_list"] = bowlers_list
         # Current over balls
@@ -694,12 +825,16 @@ def _maybe_add_to_squad(state: dict[str, Any], team_name: str, player: str) -> N
         return
     if team_name == state["team_a"]:
         target = state["squad_a"]
+        bench = state["impact_subs_a"]
     elif team_name == state["team_b"]:
         target = state["squad_b"]
+        bench = state["impact_subs_b"]
     else:
         return
-    if player.lower() not in {p.lower() for p in target}:
-        target.append(player)
+    lower = player.lower()
+    if lower in {p.lower() for p in target} or lower in {p.lower() for p in bench}:
+        return
+    target.append(player)
 
 
 def _apply_ball(state: dict[str, Any], inn: dict[str, Any], seq: int, payload: dict[str, Any]) -> None:
