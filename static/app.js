@@ -787,6 +787,184 @@
     return squad.filter((n) => !prev || n.toLowerCase() !== prev);
   }
 
+  // --- Filterable Player Dropdown (Combobox) ---
+  function renderComboInput(id, placeholder, value = "", required = false) {
+    return `
+      <div class="combo-wrap" data-combo-for="${esc(id)}">
+        <input id="${esc(id)}" class="input combo-input" placeholder="${esc(placeholder)}" value="${esc(value)}" autocomplete="off" ${required ? "required" : ""} role="combobox" aria-autocomplete="list" aria-expanded="false" />
+        <button type="button" class="combo-toggle" tabindex="-1" aria-label="Open player dropdown" title="Show players">&#9662;</button>
+        <div class="combo-menu" role="listbox" hidden></div>
+      </div>
+    `;
+  }
+
+  function attachPlayerCombo(inputId, getOptions, opts = {}) {
+    const input = document.getElementById(inputId);
+    if (!input) return null;
+    const wrap = input.closest(".combo-wrap");
+    if (!wrap) return null;
+    const toggleBtn = wrap.querySelector(".combo-toggle");
+    const menu = wrap.querySelector(".combo-menu");
+    let activeIdx = -1;
+    let isOpen = false;
+    let currentList = [];
+
+    const getFiltered = (forceAll = false) => {
+      const raw = (getOptions() || []).filter(Boolean);
+      const exclude = opts.excludeFn ? (opts.excludeFn() || "").trim().toLowerCase() : "";
+      const seen = new Set();
+      const base = [];
+      for (const name of raw) {
+        const key = name.toLowerCase();
+        if (seen.has(key)) continue;
+        if (exclude && key === exclude) continue;
+        seen.add(key);
+        base.push(name);
+      }
+      if (forceAll) return { base, filtered: base };
+      const q = input.value.trim().toLowerCase();
+      if (!q) return { base, filtered: base };
+      // If current input exactly matches an existing option, show all on open so switching is easy
+      const filtered = base.filter((p) => p.toLowerCase().includes(q));
+      return { base, filtered };
+    };
+
+    const positionMenu = () => {
+      const rect = input.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const spaceAbove = rect.top;
+      if (spaceBelow < 215 && spaceAbove > spaceBelow) {
+        menu.classList.add("up");
+      } else {
+        menu.classList.remove("up");
+      }
+    };
+
+    const renderMenu = (forceAll = false) => {
+      const { base, filtered } = getFiltered(forceAll);
+      const curVal = input.value.trim().toLowerCase();
+      currentList = filtered;
+      activeIdx = filtered.length ? Math.min(Math.max(activeIdx, 0), filtered.length - 1) : -1;
+
+      if (!filtered.length) {
+        const msg = !base.length
+          ? (opts.emptyText || "No players in list — type a name directly.")
+          : `No match for "${input.value.trim()}" — custom name allowed.`;
+        menu.innerHTML = `<div class="combo-empty">${esc(msg)}</div>`;
+        return;
+      }
+
+      menu.innerHTML = filtered
+        .map((name, idx) => {
+          const isSel = curVal && name.toLowerCase() === curVal;
+          const isAct = idx === activeIdx;
+          return `
+            <button type="button" role="option" aria-selected="${isSel ? "true" : "false"}" class="combo-item${isSel ? " selected" : ""}${isAct ? " active" : ""}" data-combo-val="${esc(name)}">
+              <span>${esc(name)}</span>
+              ${isSel ? `<span class="combo-item-meta">&#10003; Selected</span>` : ""}
+            </button>
+          `;
+        })
+        .join("");
+
+      menu.querySelectorAll(".combo-item").forEach((btn) => {
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          selectValue(btn.dataset.comboVal);
+        });
+      });
+    };
+
+    const open = (forceAll = false) => {
+      isOpen = true;
+      activeIdx = -1;
+      renderMenu(forceAll);
+      positionMenu();
+      menu.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+    };
+
+    const close = () => {
+      isOpen = false;
+      activeIdx = -1;
+      menu.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+    };
+
+    const selectValue = (val) => {
+      input.value = val;
+      close();
+      if (opts.onSelect) opts.onSelect(val);
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+
+    input.addEventListener("focus", () => {
+      const exactMatch = (getOptions() || []).some((p) => p.toLowerCase() === input.value.trim().toLowerCase());
+      open(exactMatch);
+    });
+    input.addEventListener("click", () => {
+      if (!isOpen) {
+        const exactMatch = (getOptions() || []).some((p) => p.toLowerCase() === input.value.trim().toLowerCase());
+        open(exactMatch);
+      }
+    });
+    input.addEventListener("input", () => {
+      activeIdx = 0;
+      if (!isOpen) open(false);
+      else {
+        renderMenu(false);
+        positionMenu();
+      }
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (!isOpen) {
+          open(true);
+        } else if (currentList.length) {
+          activeIdx = (activeIdx + 1) % currentList.length;
+          renderMenu(false);
+          const act = menu.querySelector(".combo-item.active");
+          if (act) act.scrollIntoView({ block: "nearest" });
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (isOpen && currentList.length) {
+          activeIdx = (activeIdx - 1 + currentList.length) % currentList.length;
+          renderMenu(false);
+          const act = menu.querySelector(".combo-item.active");
+          if (act) act.scrollIntoView({ block: "nearest" });
+        }
+      } else if (e.key === "Enter" && isOpen && currentList.length && activeIdx >= 0) {
+        e.preventDefault();
+        selectValue(currentList[activeIdx]);
+      } else if (e.key === "Escape" && isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    });
+    input.addEventListener("blur", () => {
+      setTimeout(() => {
+        if (document.activeElement !== input) close();
+      }, 120);
+    });
+
+    if (toggleBtn) {
+      toggleBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        if (isOpen) {
+          close();
+        } else {
+          input.focus();
+          open(true);
+        }
+      });
+    }
+
+    return { refresh: () => { if (isOpen) renderMenu(false); }, close };
+  }
+
   function openSetOpenersModal(isSecondInnings = false) {
     const inn = activeInnings();
     const battingTeam = isSecondInnings ? inn.bowling_team : inn.batting_team;
@@ -800,28 +978,49 @@
       <form id="openers-form" class="form-grid" style="grid-template-columns:1fr;">
         <div class="field">
           <label for="op-s">Striker (${esc(battingTeam)})</label>
-          <input id="op-s" class="input" list="dl-bat" placeholder="Enter striker name" required value="${!isSecondInnings && inn.striker ? esc(inn.striker) : ""}" />
+          ${renderComboInput("op-s", "Search or select striker", !isSecondInnings && inn.striker ? inn.striker : "", true)}
         </div>
         <div class="field">
           <label for="op-ns">Non-Striker (${esc(battingTeam)})</label>
-          <input id="op-ns" class="input" list="dl-bat" placeholder="Enter non-striker name" required value="${!isSecondInnings && inn.non_striker ? esc(inn.non_striker) : ""}" />
+          ${renderComboInput("op-ns", "Search or select non-striker", !isSecondInnings && inn.non_striker ? inn.non_striker : "", true)}
         </div>
         <div class="field">
           <label for="op-bw">Opening Bowler (${esc(bowlingTeam)})</label>
-          <input id="op-bw" class="input" list="dl-bowl" placeholder="Enter bowler name" required value="${!isSecondInnings && inn.current_bowler ? esc(inn.current_bowler) : ""}" />
+          ${renderComboInput("op-bw", "Search or select opening bowler", !isSecondInnings && inn.current_bowler ? inn.current_bowler : "", true)}
         </div>
-        <datalist id="dl-bat">${batSquad.map((p) => `<option value="${esc(p)}">`).join("")}</datalist>
-        <datalist id="dl-bowl">${bowlSquad.map((p) => `<option value="${esc(p)}">`).join("")}</datalist>
         <button type="submit" class="btn btn-primary btn-lg btn-block mt-1">${isSecondInnings ? "Start 2nd Innings" : "Save Players & Start"}</button>
       </form>
     `;
     openModal(title, html, "", () => {
+      const sEl = document.getElementById("op-s");
+      const nsEl = document.getElementById("op-ns");
+      const sCombo = attachPlayerCombo("op-s", () => batSquad, {
+        excludeFn: () => (nsEl ? nsEl.value : ""),
+        emptyText: `No players in ${battingTeam}'s Playing XI yet — type a name.`,
+        onSelect: () => { if (nsCombo) nsCombo.refresh(); },
+      });
+      const nsCombo = attachPlayerCombo("op-ns", () => batSquad, {
+        excludeFn: () => (sEl ? sEl.value : ""),
+        emptyText: `No players in ${battingTeam}'s Playing XI yet — type a name.`,
+        onSelect: () => { if (sCombo) sCombo.refresh(); },
+      });
+      attachPlayerCombo("op-bw", () => bowlSquad, {
+        emptyText: `No players in ${bowlingTeam}'s Playing XI yet — type a name.`,
+      });
+
       document.getElementById("openers-form").onsubmit = async (e) => {
         e.preventDefault();
+        const striker = document.getElementById("op-s").value.trim();
+        const non_striker = document.getElementById("op-ns").value.trim();
+        const bowler = document.getElementById("op-bw").value.trim();
+        if (striker && non_striker && striker.toLowerCase() === non_striker.toLowerCase()) {
+          toast("Striker and non-striker must be different players.", "error");
+          return;
+        }
         const res = await sendEvent(isSecondInnings ? "start_innings" : "update_openers", {
-          striker: document.getElementById("op-s").value.trim(),
-          non_striker: document.getElementById("op-ns").value.trim(),
-          bowler: document.getElementById("op-bw").value.trim(),
+          striker,
+          non_striker,
+          bowler,
         });
         if (res) closeModal();
       };
@@ -1535,19 +1734,19 @@
           </div>
 
           <div class="divider"></div>
-          <div class="small" style="font-weight:750;margin-bottom:10px;">Opening Players (optional — you can set them on the pitch too)</div>
-          <div class="form-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));">
+          <div class="small" style="font-weight:750;margin-bottom:10px;">Opening Players (optional — type to filter from Playing XI)</div>
+          <div class="openers-grid">
             <div class="field">
-              <label for="m-striker">Striker</label>
-              <input id="m-striker" class="input" placeholder="Opening batter 1" />
+              <label for="m-striker" id="m-striker-label">Striker (Team A)</label>
+              ${renderComboInput("m-striker", "Select or filter batter")}
             </div>
             <div class="field">
-              <label for="m-nonstriker">Non-Striker</label>
-              <input id="m-nonstriker" class="input" placeholder="Opening batter 2" />
+              <label for="m-nonstriker" id="m-nonstriker-label">Non-Striker (Team A)</label>
+              ${renderComboInput("m-nonstriker", "Select or filter batter")}
             </div>
             <div class="field">
-              <label for="m-bowler">Opening Bowler</label>
-              <input id="m-bowler" class="input" placeholder="Opening bowler" />
+              <label for="m-bowler" id="m-bowler-label">Opening Bowler (Team B)</label>
+              ${renderComboInput("m-bowler", "Select or filter bowler")}
             </div>
           </div>
 
@@ -2304,6 +2503,71 @@
             }
           }
         );
+      });
+
+      // Wire filterable dropdowns for Striker, Non-Striker, and Opening Bowler
+      const getBattingFirstKey = () => {
+        const tw = document.getElementById("m-toss-winner")?.value || "A";
+        const td = document.getElementById("m-toss-dec")?.value || "bat";
+        return ((tw === "A" && td === "bat") || (tw === "B" && td === "bowl")) ? "A" : "B";
+      };
+      const getTeamLabel = (key) => {
+        const el = document.getElementById(key === "A" ? "m-teama" : "m-teamb");
+        const val = el ? el.value.trim() : "";
+        return val || (key === "A" ? "Team A" : "Team B");
+      };
+      const syncOpenerLabels = () => {
+        const batKey = getBattingFirstKey();
+        const bowlKey = batKey === "A" ? "B" : "A";
+        const batLabel = getTeamLabel(batKey);
+        const bowlLabel = getTeamLabel(bowlKey);
+        const sLbl = document.getElementById("m-striker-label");
+        const nsLbl = document.getElementById("m-nonstriker-label");
+        const bwLbl = document.getElementById("m-bowler-label");
+        if (sLbl) sLbl.textContent = `Striker (${batLabel})`;
+        if (nsLbl) nsLbl.textContent = `Non-Striker (${batLabel})`;
+        if (bwLbl) bwLbl.textContent = `Opening Bowler (${bowlLabel})`;
+      };
+      syncOpenerLabels();
+
+      const mStrikerEl = document.getElementById("m-striker");
+      const mNonStrikerEl = document.getElementById("m-nonstriker");
+      const mStrikerCombo = attachPlayerCombo(
+        "m-striker",
+        () => (getBattingFirstKey() === "A" ? state.newSquadA : state.newSquadB),
+        {
+          excludeFn: () => (mNonStrikerEl ? mNonStrikerEl.value : ""),
+          emptyText: "Add players to Playing XI above, or type a name.",
+          onSelect: () => { if (mNonStrikerCombo) mNonStrikerCombo.refresh(); },
+        }
+      );
+      const mNonStrikerCombo = attachPlayerCombo(
+        "m-nonstriker",
+        () => (getBattingFirstKey() === "A" ? state.newSquadA : state.newSquadB),
+        {
+          excludeFn: () => (mStrikerEl ? mStrikerEl.value : ""),
+          emptyText: "Add players to Playing XI above, or type a name.",
+          onSelect: () => { if (mStrikerCombo) mStrikerCombo.refresh(); },
+        }
+      );
+      const mBowlerCombo = attachPlayerCombo(
+        "m-bowler",
+        () => (getBattingFirstKey() === "A" ? state.newSquadB : state.newSquadA),
+        {
+          emptyText: "Add players to Playing XI above, or type a name.",
+        }
+      );
+
+      ["m-teama", "m-teamb", "m-toss-winner", "m-toss-dec"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const evt = el.tagName === "SELECT" ? "change" : "input";
+        el.addEventListener(evt, () => {
+          syncOpenerLabels();
+          if (mStrikerCombo) mStrikerCombo.refresh();
+          if (mNonStrikerCombo) mNonStrikerCombo.refresh();
+          if (mBowlerCombo) mBowlerCombo.refresh();
+        });
       });
 
       const form = document.getElementById("create-match-form");
