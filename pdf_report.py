@@ -12,6 +12,8 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 
+from engine import compute_match_awards
+
 # A4 portrait in PDF points (72 pt = 1 inch)
 PAGE_W = 595.28
 PAGE_H = 841.89
@@ -1007,6 +1009,63 @@ def _draw_notes(pdf: _PDFCanvas, state: dict[str, Any]) -> None:
         pdf.y -= block_h
 
 
+def _draw_awards(pdf: _PDFCanvas, state: dict[str, Any]) -> None:
+    awards_data = state.get("awards") or compute_match_awards(state)
+    by_key = awards_data.get("by_key") or {a["key"]: a for a in (awards_data.get("list") or [])}
+    featured = [by_key[k] for k in ("motm", "game_changer") if k in by_key]
+    categories = [by_key[k] for k in ("best_batter", "best_bowler", "most_dots", "most_sixes", "most_fours") if k in by_key]
+    if not featured and not categories:
+        return
+
+    heading = "MATCH AWARDS" if state.get("status") == "completed" else "CURRENT AWARD LEADERS"
+    needed_h = 14.0 + (46.0 if featured else 0.0) + (46.0 if categories else 0.0) + 12.0
+    pdf.ensure_space(needed_h)
+
+    pdf.text(MARGIN_X + 2.0, pdf.y - 8.5, heading, 7.6, color=C_EMERALD_DARK, bold=True)
+    pdf.y -= 13.0
+
+    # Featured top row: Man of the Match + Game Changer
+    if featured:
+        gap = 8.0
+        col_w = (CONTENT_W - gap * (len(featured) - 1)) / len(featured)
+        box_h = 44.0
+        y0 = pdf.y - box_h
+        for idx, a in enumerate(featured):
+            bx = MARGIN_X + idx * (col_w + gap)
+            is_motm = a["key"] == "motm"
+            bg = C_EMERALD_TINT if is_motm else C_AMBER_BG
+            border = C_EMERALD_BORDER if is_motm else (0.949, 0.808, 0.435)
+            accent = C_EMERALD_DARK if is_motm else C_AMBER_TEXT
+            pdf.rounded_rect(bx, y0, col_w, box_h, 5.0, fill=bg, stroke=border, line_w=0.7)
+            pdf.fill_rect(bx, y0, 3.5, box_h, accent)
+            pdf.text(bx + 10.0, y0 + box_h - 11.5, a["title"].upper(), 6.8, color=accent, bold=True)
+            name = a["name"] if a.get("has_winner") else "-"
+            team_suffix = f"  ({a['team']})" if (a.get("has_winner") and a.get("team")) else ""
+            pdf.text(bx + 10.0, y0 + 18.5, name + team_suffix, 9.6, color=C_TEXT, bold=True, max_width=col_w - 18.0)
+            pdf.text(bx + 10.0, y0 + 7.5, a.get("stat") or "", 7.2, color=accent, max_width=col_w - 18.0)
+        pdf.y = y0 - 7.0
+
+    # Category row: Best Batter, Best Bowler, Most Dot Balls, Most Sixes, Most Fours
+    if categories:
+        gap = 6.0
+        col_w = (CONTENT_W - gap * (len(categories) - 1)) / len(categories)
+        box_h = 42.0
+        y0 = pdf.y - box_h
+        for idx, a in enumerate(categories):
+            bx = MARGIN_X + idx * (col_w + gap)
+            pdf.rounded_rect(bx, y0, col_w, box_h, 4.0, fill=C_WHITE, stroke=C_BORDER, line_w=0.6)
+            pdf.text(bx + 7.0, y0 + box_h - 10.5, a["title"].upper(), 5.9, color=C_EMERALD, bold=True, max_width=col_w - 14.0)
+            name = a["name"] if a.get("has_winner") else "-"
+            pdf.text(bx + 7.0, y0 + 19.0, name, 8.2, color=C_TEXT, bold=True, max_width=col_w - 14.0)
+            team_txt = a.get("team") if a.get("has_winner") else ""
+            if team_txt:
+                pdf.text(bx + 7.0, y0 + 11.2, team_txt, 6.2, color=C_SUBTLE, max_width=col_w - 14.0)
+                pdf.text(bx + 7.0, y0 + 4.4, a.get("stat") or "", 6.2, color=C_MUTED, max_width=col_w - 14.0)
+            else:
+                pdf.text(bx + 7.0, y0 + 7.5, a.get("stat") or "", 6.5, color=C_MUTED, max_width=col_w - 14.0)
+        pdf.y = y0 - 12.0
+
+
 def build_match_pdf(state: dict[str, Any]) -> bytes:
     """Render a full match summary & detailed scorecard as PDF bytes."""
     title = state.get("title") or f"{state.get('team_a', '')} vs {state.get('team_b', '')}"
@@ -1015,7 +1074,7 @@ def build_match_pdf(state: dict[str, Any]) -> bytes:
     _draw_header(pdf, state)
     _draw_result_banner(pdf, state)
     _draw_innings_cards(pdf, state)
-    _draw_highlights(pdf, state)
+    _draw_awards(pdf, state)
 
     for inn in state.get("innings") or []:
         # Keep innings banner together with top of batting table

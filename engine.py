@@ -817,6 +817,7 @@ def replay_match(match_row: dict[str, Any], events: list[dict[str, Any]]) -> dic
         else:
             inn["current_over_balls"] = []
 
+    state["awards"] = compute_match_awards(state)
     return state
 
 
@@ -1095,6 +1096,276 @@ def _sync_match_status(state: dict[str, Any]) -> None:
             state["result"] = _compute_result(state, state["innings"])
         else:
             state["status"] = "live"
+
+
+def compute_match_awards(state: dict[str, Any]) -> dict[str, Any]:
+    """Compute score-based match awards across all innings.
+
+    Returns dict with keys:
+      - list: ordered list of 7 award dicts (motm, game_changer, best_batter,
+              best_bowler, most_dots, most_sixes, most_fours)
+      - by_key: mapping from award key -> award dict
+      - players: MVP breakdown sorted by points desc
+    """
+    players: dict[tuple[str, str], dict[str, Any]] = {}
+    winner = (state.get("result") or {}).get("winner")
+
+    def get_player(team: str, name: str) -> dict[str, Any]:
+        key = (team, name.strip().lower())
+        if key not in players:
+            players[key] = {
+                "name": name.strip(),
+                "team": team,
+                "runs": 0,
+                "balls": 0,
+                "fours": 0,
+                "sixes": 0,
+                "is_out": False,
+                "did_bat": False,
+                "legal_balls": 0,
+                "maidens": 0,
+                "runs_conceded": 0,
+                "wickets": 0,
+                "dots": 0,
+                "did_bowl": False,
+                "inn2_runs": 0,
+                "inn2_wickets": 0,
+                "inn2_dots": 0,
+            }
+        return players[key]
+
+    innings_list = state.get("innings") or []
+    is_close_match = False
+    if state.get("status") == "completed" and len(innings_list) == 2:
+        inn1, inn2 = innings_list[0], innings_list[1]
+        margin = inn1["runs"] - inn2["runs"]
+        wkts_left = max(0, inn2["max_wickets"] - inn2["wickets"])
+        balls_left = max(0, inn2["max_overs"] * 6 - inn2["legal_balls"])
+        is_close_match = (0 <= margin <= 20) or (inn2["runs"] > inn1["runs"] and (wkts_left <= 3 or balls_left <= 6))
+
+    for inn in innings_list:
+        inn_num = inn.get("number", 1)
+        bat_team = inn.get("batting_team", "")
+        bowl_team = inn.get("bowling_team", "")
+        for b in inn.get("batters_list") or []:
+            p = get_player(bat_team, b["name"])
+            p["did_bat"] = True
+            p["runs"] += int(b.get("runs") or 0)
+            p["balls"] += int(b.get("balls") or 0)
+            p["fours"] += int(b.get("fours") or 0)
+            p["sixes"] += int(b.get("sixes") or 0)
+            p["is_out"] = p["is_out"] or bool(b.get("is_out"))
+            if inn_num == 2:
+                p["inn2_runs"] += int(b.get("runs") or 0)
+        for bw in inn.get("bowlers_list") or []:
+            p = get_player(bowl_team, bw["name"])
+            p["did_bowl"] = True
+            p["legal_balls"] += int(bw.get("legal_balls") or 0)
+            p["maidens"] += int(bw.get("maidens") or 0)
+            p["runs_conceded"] += int(bw.get("runs") or 0)
+            p["wickets"] += int(bw.get("wickets") or 0)
+            p["dots"] += int(bw.get("dots") or 0)
+            if inn_num == 2:
+                p["inn2_wickets"] += int(bw.get("wickets") or 0)
+                p["inn2_dots"] += int(bw.get("dots") or 0)
+
+    scored: list[dict[str, Any]] = []
+    for p in players.values():
+        sr = safe_strike_rate(p["runs"], p["balls"])
+        econ = safe_rate(p["runs_conceded"], p["legal_balls"])
+
+        bat_pts = p["runs"] * 1.0 + p["fours"] * 0.5 + p["sixes"] * 1.0
+        if p["balls"] >= 6:
+            if sr >= 150:
+                bat_pts += 4.0
+            elif sr >= 120:
+                bat_pts += 2.0
+        if p["runs"] >= 100:
+            bat_pts += 12.0
+        elif p["runs"] >= 50:
+            bat_pts += 6.0
+
+        bowl_pts = p["wickets"] * 20.0 + p["maidens"] * 8.0 + p["dots"] * 1.0
+        if p["legal_balls"] >= 6:
+            if econ <= 5.0:
+                bowl_pts += 6.0
+            elif econ <= 7.0:
+                bowl_pts += 3.0
+            elif econ >= 12.0:
+                bowl_pts -= 3.0
+        if p["wickets"] >= 5:
+            bowl_pts += 12.0
+        elif p["wickets"] >= 3:
+            bowl_pts += 6.0
+
+        win_bonus = 8.0 if (winner and p["team"] == winner) else 0.0
+        mvp_points = round(bat_pts + bowl_pts + win_bonus, 1)
+
+        # Game-changer score highlights explosive boundaries, breakthroughs, and close-finish pressure
+        sr_factor = 1.25 if (p["balls"] >= 4 and sr >= 150) else (1.1 if (p["balls"] >= 4 and sr >= 125) else 1.0)
+        gc_bat = (p["runs"] * 0.8 + p["fours"] * 1.5 + p["sixes"] * 2.5) * sr_factor
+        gc_bowl = p["wickets"] * 22.0 + p["dots"] * 1.2 + p["maidens"] * 6.0
+        if p["legal_balls"] >= 6 and econ <= 6.0:
+            gc_bowl += 5.0
+        clutch_bonus = 0.0
+        if is_close_match and winner and p["team"] == winner:
+            if p["inn2_wickets"] > 0 or p["inn2_runs"] >= 15:
+                clutch_bonus = 10.0 + p["inn2_wickets"] * 4.0 + p["inn2_runs"] * 0.2
+        game_changer_points = round(gc_bat + gc_bowl + clutch_bonus, 1)
+
+        p["strike_rate"] = sr
+        p["economy"] = econ
+        p["overs_display"] = format_overs(p["legal_balls"])
+        p["mvp_points"] = mvp_points
+        p["game_changer_points"] = game_changer_points
+        scored.append(p)
+
+    def fmt_combo_stat(p: dict[str, Any], pts_label: str) -> str:
+        parts: list[str] = []
+        if p["did_bat"] and (p["runs"] > 0 or p["balls"] > 0):
+            star = "" if p["is_out"] else "*"
+            parts.append(f"{p['runs']}{star} ({p['balls']})")
+        if p["did_bowl"] and p["legal_balls"] > 0:
+            parts.append(f"{p['wickets']}/{p['runs_conceded']} ({p['overs_display']} ov)")
+        parts.append(pts_label)
+        return " · ".join(parts)
+
+    def make_award(key: str, title: str, winner_p: dict[str, Any] | None, stat: str, empty_msg: str) -> dict[str, Any]:
+        if not winner_p:
+            return {
+                "key": key,
+                "title": title,
+                "name": None,
+                "team": None,
+                "stat": empty_msg,
+                "has_winner": False,
+            }
+        return {
+            "key": key,
+            "title": title,
+            "name": winner_p["name"],
+            "team": winner_p["team"],
+            "stat": stat,
+            "has_winner": True,
+        }
+
+    # 1. Man of the Match
+    motm_candidates = [p for p in scored if p["did_bat"] or p["did_bowl"]]
+    motm_sorted = sorted(
+        motm_candidates,
+        key=lambda p: (
+            p["mvp_points"],
+            1 if (winner and p["team"] == winner) else 0,
+            p["runs"],
+            p["wickets"],
+            -p["runs_conceded"],
+        ),
+        reverse=True,
+    )
+    motm = motm_sorted[0] if motm_sorted else None
+    motm_award = make_award(
+        "motm",
+        "Man of the Match",
+        motm,
+        fmt_combo_stat(motm, f"{motm['mvp_points']:.1f} pts") if motm else "",
+        "No performance data yet",
+    )
+
+    # 2. Game Changer (prefers a distinct player from Man of the Match when available)
+    gc_sorted = sorted(
+        motm_candidates,
+        key=lambda p: (
+            p["game_changer_points"],
+            p["wickets"],
+            p["sixes"] * 6 + p["fours"] * 4,
+            p["runs"],
+        ),
+        reverse=True,
+    )
+    gc = None
+    if gc_sorted:
+        motm_id = (motm["team"], motm["name"].lower()) if motm else None
+        gc = next((p for p in gc_sorted if (p["team"], p["name"].lower()) != motm_id), gc_sorted[0])
+    gc_award = make_award(
+        "game_changer",
+        "Game Changer",
+        gc,
+        fmt_combo_stat(gc, f"Impact {gc['game_changer_points']:.1f}") if gc else "",
+        "No performance data yet",
+    )
+
+    # 3. Best Batter
+    batters = [p for p in scored if p["did_bat"] and (p["runs"] > 0 or p["balls"] > 0)]
+    best_bat = max(
+        batters,
+        key=lambda p: (p["runs"], 0 if p["is_out"] else 1, -p["balls"], p["sixes"] * 6 + p["fours"] * 4),
+    ) if batters else None
+    best_bat_stat = ""
+    if best_bat:
+        star = "" if best_bat["is_out"] else "*"
+        best_bat_stat = f"{best_bat['runs']}{star} ({best_bat['balls']}) · SR {best_bat['strike_rate']:.1f} · {best_bat['fours']}×4, {best_bat['sixes']}×6"
+    best_bat_award = make_award("best_batter", "Best Batter", best_bat, best_bat_stat, "No batting data yet")
+
+    # 4. Best Bowler
+    bowlers = [p for p in scored if p["did_bowl"] and p["legal_balls"] > 0]
+    best_bowl = max(
+        bowlers,
+        key=lambda p: (p["wickets"], -p["runs_conceded"], p["dots"], p["legal_balls"]),
+    ) if bowlers else None
+    best_bowl_stat = ""
+    if best_bowl:
+        best_bowl_stat = f"{best_bowl['wickets']}/{best_bowl['runs_conceded']} ({best_bowl['overs_display']} ov) · Econ {best_bowl['economy']:.2f}"
+    best_bowl_award = make_award("best_bowler", "Best Bowler", best_bowl, best_bowl_stat, "No bowling data yet")
+
+    # 5. Most Dot Balls
+    dot_bowlers = [p for p in bowlers if p["dots"] > 0]
+    most_dots = max(
+        dot_bowlers,
+        key=lambda p: (p["dots"], -p["runs_conceded"], p["wickets"], -p["economy"]),
+    ) if dot_bowlers else None
+    most_dots_stat = (
+        f"{most_dots['dots']} dot{'s' if most_dots['dots'] != 1 else ''} · {most_dots['overs_display']} ov · Econ {most_dots['economy']:.2f}"
+        if most_dots else ""
+    )
+    most_dots_award = make_award("most_dots", "Most Dot Balls", most_dots, most_dots_stat, "No dot balls bowled")
+
+    # 6. Most Sixes
+    six_hitters = [p for p in batters if p["sixes"] > 0]
+    most_sixes = max(
+        six_hitters,
+        key=lambda p: (p["sixes"], p["runs"], p["strike_rate"]),
+    ) if six_hitters else None
+    most_sixes_stat = (
+        f"{most_sixes['sixes']} six{'es' if most_sixes['sixes'] != 1 else ''} · {most_sixes['runs']} ({most_sixes['balls']})"
+        if most_sixes else ""
+    )
+    most_sixes_award = make_award("most_sixes", "Most Sixes", most_sixes, most_sixes_stat, "No sixes hit")
+
+    # 7. Most Fours
+    four_hitters = [p for p in batters if p["fours"] > 0]
+    most_fours = max(
+        four_hitters,
+        key=lambda p: (p["fours"], p["runs"], p["strike_rate"]),
+    ) if four_hitters else None
+    most_fours_stat = (
+        f"{most_fours['fours']} four{'s' if most_fours['fours'] != 1 else ''} · {most_fours['runs']} ({most_fours['balls']})"
+        if most_fours else ""
+    )
+    most_fours_award = make_award("most_fours", "Most Fours", most_fours, most_fours_stat, "No fours hit")
+
+    awards_list = [
+        motm_award,
+        gc_award,
+        best_bat_award,
+        best_bowl_award,
+        most_dots_award,
+        most_sixes_award,
+        most_fours_award,
+    ]
+    return {
+        "list": awards_list,
+        "by_key": {a["key"]: a for a in awards_list},
+    }
 
 
 def build_summary(state: dict[str, Any]) -> dict[str, Any]:

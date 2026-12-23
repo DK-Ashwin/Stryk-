@@ -570,6 +570,45 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertIn("ASub1", undone["match"]["impact_subs_a"])
         self.assertIn("A2", undone["match"]["squad_a"])
 
+    def test_match_awards_calculation_and_pdf(self):
+        m = _meta(overs=2, players_per_side=5)
+        events = [{"seq": 1, "event_type": "start_innings", "payload": {"striker": "A1", "non_striker": "A2", "bowler": "B1"}}]
+        st = replay_match(m, events)
+        # Over 1: A1 dominates with sixes & fours
+        for r in [6, 6, 4, 4, 4, 1]:
+            st = _apply(events, "ball", {"bat_runs": r}, m)
+        st = _apply(events, "set_bowler", {"bowler": "B2"}, m)
+        # Over 2: B2 bowls 4 dots and takes 2 wickets
+        st = _apply(events, "ball", {"bat_runs": 0}, m)
+        st = _apply(events, "ball", {"bat_runs": 0}, m)
+        st = _apply(events, "ball", {"is_wicket": True, "wicket_kind": "bowled", "out_batter": "A1", "next_batter": "A3"}, m)
+        st = _apply(events, "ball", {"bat_runs": 0}, m)
+        st = _apply(events, "ball", {"bat_runs": 0}, m)
+        st = _apply(events, "ball", {"is_wicket": True, "wicket_kind": "lbw", "out_batter": "A3", "next_batter": "A4"}, m)
+        # Innings 2: B1 chases calmly with fours/dots
+        st = _apply(events, "start_innings", {"striker": "B1", "non_striker": "B2", "bowler": "A1"}, m)
+        for r in [4, 0, 2, 0, 1, 0]:
+            st = _apply(events, "ball", {"bat_runs": r}, m)
+        st = _apply(events, "set_bowler", {"bowler": "A2"}, m)
+        for r in [0, 0, 0, 0, 0, 0]:
+            st = _apply(events, "ball", {"bat_runs": r}, m)
+
+        self.assertEqual(st["status"], "completed")
+        awards = st["awards"]["by_key"]
+        self.assertEqual(len(st["awards"]["list"]), 7)
+        self.assertEqual(awards["motm"]["name"], "B2")  # double-wicket maiden (2/0)
+        self.assertEqual(awards["game_changer"]["name"], "A1")
+        self.assertNotEqual(awards["game_changer"]["name"], awards["motm"]["name"])
+        self.assertEqual(awards["best_batter"]["name"], "A1")
+        self.assertEqual(awards["best_bowler"]["name"], "B2")
+        self.assertEqual(awards["most_dots"]["name"], "A2")  # 6 dot balls in maiden over
+        self.assertEqual(awards["most_sixes"]["name"], "A1")
+        self.assertEqual(awards["most_fours"]["name"], "A1")
+
+        pdf = build_match_pdf(st)
+        for heading in [b"MATCH AWARDS", b"MAN OF THE MATCH", b"GAME CHANGER", b"BEST BATTER", b"BEST BOWLER", b"MOST DOT BALLS", b"MOST SIXES", b"MOST FOURS"]:
+            self.assertIn(heading, pdf)
+
 
 if __name__ == "__main__":
     unittest.main()

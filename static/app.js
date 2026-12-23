@@ -165,6 +165,8 @@
     plus: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
     copy: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     download: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+    trophy: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`,
+    zap: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
     close: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
   };
 
@@ -2019,6 +2021,7 @@
             <a class="btn btn-primary btn-sm" href="${pdfUrl}" download data-pdf-download>${icons.download} Download Summary PDF</a>
           </div>
         </section>
+        ${renderAwardsSection(m)}
       `
       : "";
 
@@ -2126,6 +2129,39 @@
     `;
   }
 
+  function renderAwardsSection(m) {
+    const awardsList = (m.awards && Array.isArray(m.awards.list)) ? m.awards.list : [];
+    if (!awardsList.length) return "";
+    const byKey = {};
+    awardsList.forEach((a) => { byKey[a.key] = a; });
+    const featured = ["motm", "game_changer"].map((k) => byKey[k]).filter(Boolean);
+    const categories = ["best_batter", "best_bowler", "most_dots", "most_sixes", "most_fours"].map((k) => byKey[k]).filter(Boolean);
+
+    const cardHtml = (a, cls = "", iconHtml = "") => `
+      <div class="award-card ${cls}">
+        <span class="award-label">${iconHtml}${esc(a.title)}</span>
+        <span class="award-winner" title="${esc(a.has_winner ? a.name : "")}">${a.has_winner ? esc(a.name) : "—"}</span>
+        ${a.has_winner && a.team ? `<span class="award-team">${esc(a.team)}</span>` : ""}
+        <span class="award-stat tabular">${esc(a.stat)}</span>
+      </div>
+    `;
+
+    return `
+      <section class="awards-panel" aria-label="Match Awards">
+        <div class="awards-head">
+          <h3>${icons.trophy} ${m.status === "completed" ? "Match Awards" : "Current Award Leaders"}</h3>
+          <span class="small muted">${m.status === "completed" ? "Final honours" : "Live based on score"}</span>
+        </div>
+        <div class="awards-featured">
+          ${featured.map((a) => cardHtml(a, a.key === "motm" ? "motm" : "game-changer", a.key === "motm" ? icons.trophy : icons.zap)).join("")}
+        </div>
+        <div class="awards-grid">
+          ${categories.map((a) => cardHtml(a)).join("")}
+        </div>
+      </section>
+    `;
+  }
+
   function renderScorecard(m) {
     const pdfUrl = `/api/matches/${encodeURIComponent(m.id)}/scorecard.pdf`;
     const toolbar = `
@@ -2134,7 +2170,8 @@
         <a class="btn btn-sm ${m.status === "completed" ? "btn-primary" : ""}" href="${pdfUrl}" download data-pdf-download>${icons.download} Download PDF</a>
       </div>
     `;
-    return toolbar + m.innings.map((inn) => `
+    const awardsBlock = m.status !== "completed" ? renderAwardsSection(m) : "";
+    return toolbar + awardsBlock + m.innings.map((inn) => `
       <div class="card mb-2" style="overflow:hidden;">
         <div style="padding:13px 16px;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
           <strong>${esc(inn.batting_team)} — Innings ${inn.number}</strong>
