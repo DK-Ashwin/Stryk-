@@ -203,13 +203,19 @@ class ServerIntegrationTests(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
+    def _signed_in_client(self, username: str = "umpire1", password: str = "secret123") -> APIClient:
+        c = APIClient(self.base_url)
+        code, _ = c.request("POST", "/api/auth/signup", {"username": username, "password": password, "display_name": username.title()})
+        self.assertEqual(code, 201)
+        return c
+
     def tearDown(self) -> None:
         self.server.shutdown()
         self.server.server_close()
         self.tmp.cleanup()
 
     def test_umpire_auth_and_device_handoff_lifecycle(self):
-        dev_a = APIClient(self.base_url)
+        dev_a = self._signed_in_client("dev_a_user")
         dev_b = APIClient(self.base_url)
         dev_c = APIClient(self.base_url)
         spectator = APIClient(self.base_url)
@@ -324,7 +330,7 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 403)
 
     def test_demo_match_and_pin_rotation(self):
-        client = APIClient(self.base_url)
+        client = self._signed_in_client("demo_owner")
         code, demo = client.request("POST", "/api/matches/demo", {})
         self.assertEqual(code, 201)
         mid = demo["match"]["id"]
@@ -376,7 +382,7 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertTrue(fname.endswith(".pdf"))
 
         # API test: spectator (no auth cookie) and umpire can download PDF
-        umpire = APIClient(self.base_url)
+        umpire = self._signed_in_client("pdf_owner")
         code, demo = umpire.request("POST", "/api/matches/demo", {})
         self.assertEqual(code, 201)
         mid = demo["match"]["id"]
@@ -403,7 +409,7 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 404)
 
     def test_playing_xi_squad_limit_enforced(self):
-        client = APIClient(self.base_url)
+        client = self._signed_in_client("xi_owner")
         twelve = [f"P{i}" for i in range(1, 13)]
         eleven = [f"P{i}" for i in range(1, 12)]
 
@@ -452,7 +458,7 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertIn("11 players", err["error"])
 
     def test_impact_sub_lifecycle_rules_undo_and_pdf(self):
-        client = APIClient(self.base_url)
+        client = self._signed_in_client("imp_owner")
         xi_a = [f"A{i}" for i in range(1, 12)]
         xi_b = [f"B{i}" for i in range(1, 12)]
         subs_a = ["ASub1", "ASub2", "ASub3", "ASub4"]
@@ -608,6 +614,68 @@ class ServerIntegrationTests(unittest.TestCase):
         pdf = build_match_pdf(st)
         for heading in [b"MATCH AWARDS", b"MAN OF THE MATCH", b"GAME CHANGER", b"BEST BATTER", b"BEST BOWLER", b"MOST DOT BALLS", b"MOST SIXES", b"MOST FOURS"]:
             self.assertIn(heading, pdf)
+
+    def test_account_scoped_match_history_and_isolation(self):
+        # Unauthenticated visitors cannot create matches or see anyone's match history
+        anon = APIClient(self.base_url)
+        code, err = anon.request("POST", "/api/matches/demo", {})
+        self.assertEqual(code, 401)
+        self.assertEqual(err.get("code"), "AUTH_REQUIRED")
+        code, lst = anon.request("GET", "/api/matches")
+        self.assertEqual(code, 200)
+        self.assertEqual(lst["matches"], [])
+        self.assertIsNone(lst["user"])
+
+        # Account A signs up and creates a match
+        alice_dev1 = self._signed_in_client("alice_ump", "alicepass")
+        code, created = alice_dev1.request("POST", "/api/matches/demo", {})
+        self.assertEqual(code, 201)
+        mid = created["match"]["id"]
+
+        # Account A sees their match
+        code, alist = alice_dev1.request("GET", "/api/matches")
+        self.assertEqual(len(alist["matches"]), 1)
+        self.assertEqual(alist["matches"][0]["id"], mid)
+
+        # Unauthenticated visitor STILL sees empty history
+        code, lst2 = anon.request("GET", "/api/matches")
+        self.assertEqual(lst2["matches"], [])
+
+        # Account B signs up and sees EMPTY history (isolated from Alice!)
+        bob = self._signed_in_client("bob_ump", "bobpass1")
+        code, blist = bob.request("GET", "/api/matches")
+        self.assertEqual(blist["matches"], [])
+
+        # Bob cannot delete Alice's match
+        code, _ = bob.request("DELETE", f"/api/matches/{mid}")
+        self.assertEqual(code, 403)
+
+        # Alice logs in on a DIFFERENT device and sees her exact match history
+        alice_dev2 = APIClient(self.base_url)
+        code, _ = alice_dev2.request("POST", "/api/auth/login", {"username": "ALICE_UMP", "password": "wrong"})
+        self.assertEqual(code, 401)
+        code, _ = alice_dev2.request("POST", "/api/auth/login", {"username": "ALICE_UMP", "password": "alicepass"})
+        self.assertEqual(code, 200)
+        code, alist2 = alice_dev2.request("GET", "/api/matches")
+        self.assertEqual(len(alist2["matches"]), 1)
+        self.assertEqual(alist2["matches"][0]["id"], mid)
+
+        # Direct spectator link STILL works without signing in
+        code, spec = anon.request("GET", f"/api/matches/{mid}")
+        self.assertEqual(code, 200)
+        self.assertEqual(spec["match"]["id"], mid)
+
+        # Alice signs out -> history immediately clears
+        code, _ = alice_dev2.request("POST", "/api/auth/logout", {})
+        self.assertEqual(code, 200)
+        code, after_out = alice_dev2.request("GET", "/api/matches")
+        self.assertEqual(after_out["matches"], [])
+
+        # Alice deletes her match from Device 1
+        code, _ = alice_dev1.request("DELETE", f"/api/matches/{mid}")
+        self.assertEqual(code, 200)
+        code, empty_after_del = alice_dev1.request("GET", "/api/matches")
+        self.assertEqual(empty_after_del["matches"], [])
 
 
 if __name__ == "__main__":

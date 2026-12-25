@@ -37,6 +37,8 @@ DEFAULT_DB_PATH = BASE_DIR / "stryk.db"
 
 MATCH_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{6,32}$")
 PIN_RE = re.compile(r"^[0-9]{4,8}$")
+USERNAME_RE = re.compile(r"^[a-zA-Z0-9._-]{3,32}$")
+AUTH_COOKIE_NAME = "stryk_auth"
 
 
 def utc_now_iso() -> str:
@@ -232,6 +234,28 @@ class StrykStore:
 
                     CREATE INDEX IF NOT EXISTS idx_handoff_match
                         ON handoff_links(match_id);
+
+                    CREATE TABLE IF NOT EXISTS users (
+                        id TEXT PRIMARY KEY,
+                        username TEXT UNIQUE NOT NULL,
+                        display_name TEXT NOT NULL,
+                        password_hash TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS user_sessions (
+                        id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL,
+                        token_hash TEXT UNIQUE NOT NULL,
+                        device_label TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        last_seen_at TEXT NOT NULL,
+                        revoked_at TEXT,
+                        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_user_sessions_user
+                        ON user_sessions(user_id);
                     """
                 )
                 # Lightweight migration for existing databases
@@ -240,6 +264,11 @@ class StrykStore:
                     conn.execute("ALTER TABLE matches ADD COLUMN impact_subs_a TEXT NOT NULL DEFAULT '[]'")
                 if "impact_subs_b" not in existing_cols:
                     conn.execute("ALTER TABLE matches ADD COLUMN impact_subs_b TEXT NOT NULL DEFAULT '[]'")
+                if "owner_user_id" not in existing_cols:
+                    conn.execute("ALTER TABLE matches ADD COLUMN owner_user_id TEXT")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_matches_owner ON matches(owner_user_id, updated_at DESC)"
+                )
             finally:
                 conn.close()
 
@@ -259,6 +288,7 @@ class StrykStore:
             "squad_b": json.loads(row["squad_b"] or "[]"),
             "impact_subs_a": json.loads(row["impact_subs_a"] or "[]") if "impact_subs_a" in row.keys() else [],
             "impact_subs_b": json.loads(row["impact_subs_b"] or "[]") if "impact_subs_b" in row.keys() else [],
+            "owner_user_id": row["owner_user_id"] if "owner_user_id" in row.keys() else None,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -355,7 +385,161 @@ class StrykStore:
         finally:
             conn.close()
 
-    def create_match(self, data: dict[str, Any], device_label: str) -> tuple[dict[str, Any], str, str]:
+    # --- Accounts & User Sessions ---
+    def _mint_user_session(
+        self,
+        conn: sqlite3.Connection,
+        user_id: str,
+        device_label: str,
+    ) -> str:
+        now = utc_now_iso()
+        session_id = f"us_{secrets.token_urlsafe(9)}"
+        raw_token = secrets.token_urlsafe(32)
+        conn.execute(
+            """
+            INSERT INTO user_sessions
+                (id, user_id, token_hash, device_label, created_at, last_seen_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (session_id, user_id, hash_token(raw_token), device_label[:64], now, now),
+        )
+        return raw_token
+
+    def signup_user(
+        self,
+        username: str,
+        password: str,
+        display_name: str = "",
+        device_label: str = "",
+    ) -> tuple[dict[str, Any], str]:
+        raw_user = (username or "").strip()
+        if not USERNAME_RE.match(raw_user):
+            raise ValueError("Username must be 3 to 32 characters (letters, numbers, '.', '_', '-').")
+        uname = raw_user.lower()
+        pwd = str(password or "")
+        if len(pwd) < 6:
+            raise ValueError("Password must be at least 6 characters.")
+        dname = normalize_name(display_name, fallback=raw_user)[:48]
+        user_id = f"u_{secrets.token_urlsafe(9)}"
+        now = utc_now_iso()
+
+        with self._lock:
+            conn = self.connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                exists = conn.execute("SELECT 1 FROM users WHERE username = ?", (uname,)).fetchone()
+                if exists:
+                    conn.execute("ROLLBACK")
+                    raise ValueError("That username is already taken. Try another or sign in.")
+                conn.execute(
+                    """
+                    INSERT INTO users (id, username, display_name, password_hash, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (user_id, uname, dname, hash_pin(pwd), now),
+                )
+                token = self._mint_user_session(conn, user_id, device_label)
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+
+        return {"id": user_id, "username": uname, "display_name": dname, "created_at": now}, token
+
+    def login_user(
+        self,
+        username: str,
+        password: str,
+        device_label: str = "",
+    ) -> tuple[dict[str, Any], str]:
+        uname = (username or "").strip().lower()
+        pwd = str(password or "")
+        if not uname or not pwd:
+            raise ValueError("Username and password are required.")
+
+        with self._lock:
+            conn = self.connect()
+            try:
+                row = conn.execute(
+                    "SELECT id, username, display_name, password_hash, created_at FROM users WHERE username = ?",
+                    (uname,),
+                ).fetchone()
+                if not row or not verify_pin(pwd, row["password_hash"]):
+                    raise PermissionError("Invalid username or password.")
+                token = self._mint_user_session(conn, row["id"], device_label)
+                user = {
+                    "id": row["id"],
+                    "username": row["username"],
+                    "display_name": row["display_name"],
+                    "created_at": row["created_at"],
+                }
+            finally:
+                conn.close()
+        return user, token
+
+    def get_user_by_token(self, raw_token: str | None) -> dict[str, Any] | None:
+        if not raw_token:
+            return None
+        th = hash_token(raw_token)
+        conn = self.connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT u.id, u.username, u.display_name, u.created_at, s.id AS session_id
+                FROM user_sessions s
+                JOIN users u ON u.id = s.user_id
+                WHERE s.token_hash = ? AND s.revoked_at IS NULL
+                """,
+                (th,),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE user_sessions SET last_seen_at = ? WHERE id = ?",
+                (utc_now_iso(), row["session_id"]),
+            )
+            return {
+                "id": row["id"],
+                "username": row["username"],
+                "display_name": row["display_name"],
+                "created_at": row["created_at"],
+            }
+        finally:
+            conn.close()
+
+    def revoke_user_token(self, raw_token: str | None) -> None:
+        if not raw_token:
+            return
+        th = hash_token(raw_token)
+        with self._lock:
+            conn = self.connect()
+            try:
+                conn.execute(
+                    "UPDATE user_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
+                    (utc_now_iso(), th),
+                )
+            finally:
+                conn.close()
+
+    def get_match_owner(self, match_id: str) -> str | None:
+        conn = self.connect()
+        try:
+            row = conn.execute("SELECT owner_user_id FROM matches WHERE id = ?", (match_id,)).fetchone()
+            return row["owner_user_id"] if row else None
+        finally:
+            conn.close()
+
+    def create_match(
+        self,
+        data: dict[str, Any],
+        device_label: str,
+        owner_user_id: str | None = None,
+    ) -> tuple[dict[str, Any], str, str]:
         team_a = normalize_name(data.get("team_a", ""))
         team_b = normalize_name(data.get("team_b", ""))
         if not team_a or not team_b:
@@ -431,8 +615,8 @@ class StrykStore:
                         id, match_code, title, venue, team_a, team_b, overs,
                         players_per_side, toss_winner, toss_decision,
                         squad_a, squad_b, impact_subs_a, impact_subs_b,
-                        umpire_pin_hash, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        owner_user_id, umpire_pin_hash, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         match_id,
@@ -449,6 +633,7 @@ class StrykStore:
                         json.dumps(squad_b),
                         json.dumps(impact_subs_a),
                         json.dumps(impact_subs_b),
+                        owner_user_id,
                         hash_pin(pin),
                         now,
                         now,
@@ -485,7 +670,11 @@ class StrykStore:
         assert state is not None
         return state, session_token, session_meta["id"]
 
-    def create_demo_match(self, device_label: str) -> tuple[dict[str, Any], str, str, str]:
+    def create_demo_match(
+        self,
+        device_label: str,
+        owner_user_id: str | None = None,
+    ) -> tuple[dict[str, Any], str, str, str]:
         """Create a realistic mid-game T10 cricket match for immediate exploration."""
         demo_pin = "1234"
         state, session_token, session_id = self.create_match(
@@ -508,6 +697,7 @@ class StrykStore:
                 "bowler": "Liam Brooks",
             },
             device_label=device_label,
+            owner_user_id=owner_user_id,
         )
         match_id = state["id"]
         scripted_balls = [
@@ -531,11 +721,14 @@ class StrykStore:
             state = self.append_event(match_id, "ball", ball, session_id)
         return state, session_token, session_id, demo_pin
 
-    def list_matches(self) -> list[dict[str, Any]]:
+    def list_matches(self, owner_user_id: str | None = None) -> list[dict[str, Any]]:
+        if not owner_user_id:
+            return []
         conn = self.connect()
         try:
             rows = conn.execute(
-                "SELECT * FROM matches ORDER BY updated_at DESC LIMIT 60"
+                "SELECT * FROM matches WHERE owner_user_id = ? ORDER BY updated_at DESC LIMIT 60",
+                (owner_user_id,),
             ).fetchall()
             summaries = []
             for r in rows:
@@ -995,6 +1188,43 @@ class StrykHandler(BaseHTTPRequestHandler):
     def _cookie_name(self, match_id: str) -> str:
         return f"stryk_u_{match_id}"
 
+    def _extract_user_token(self) -> str | None:
+        hdr = self.headers.get("X-User-Token")
+        if hdr:
+            return hdr.strip()
+        raw_cookie = self.headers.get("Cookie")
+        if raw_cookie:
+            jar = http.cookies.SimpleCookie()
+            try:
+                jar.load(raw_cookie)
+                morsel = jar.get(AUTH_COOKIE_NAME)
+                if morsel and morsel.value:
+                    return morsel.value
+            except Exception:
+                return None
+        return None
+
+    def _current_user(self) -> dict[str, Any] | None:
+        return self.server.store.get_user_by_token(self._extract_user_token())
+
+    def _require_user(self) -> dict[str, Any] | None:
+        user = self._current_user()
+        if user:
+            return user
+        self._send_json(
+            HTTPStatus.UNAUTHORIZED,
+            {
+                "error": "Please sign in to create and manage your matches.",
+                "code": "AUTH_REQUIRED",
+            },
+        )
+        return None
+
+    def _build_auth_cookie(self, token: str, clear: bool = False) -> str:
+        if clear:
+            return f"{AUTH_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        return f"{AUTH_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
+
     def _extract_token(self, match_id: str) -> str | None:
         auth = self.headers.get("Authorization") or ""
         if auth.lower().startswith("bearer "):
@@ -1137,8 +1367,13 @@ class StrykHandler(BaseHTTPRequestHandler):
                     {"origin": origin, "lan_url": lan_url, "port": self.server.server_port},
                 )
 
+            if path == "/api/auth/me":
+                return self._send_json(200, {"user": self._current_user()})
+
             if path == "/api/matches":
-                return self._send_json(200, {"matches": self.server.store.list_matches()})
+                user = self._current_user()
+                matches = self.server.store.list_matches(owner_user_id=user["id"]) if user else []
+                return self._send_json(200, {"matches": matches, "user": user})
 
             if path == "/api/handoff/preview":
                 token = (qs.get("token") or [""])[0]
@@ -1231,8 +1466,37 @@ class StrykHandler(BaseHTTPRequestHandler):
         device_label = normalize_name(body.get("device_label", "")) or guess_device_label(self.headers.get("User-Agent", ""))
 
         try:
+            if path == "/api/auth/signup":
+                user, tok = self.server.store.signup_user(
+                    body.get("username") or "",
+                    body.get("password") or "",
+                    body.get("display_name") or "",
+                    device_label=device_label,
+                )
+                cookie = self._build_auth_cookie(tok)
+                return self._send_json(201, {"user": user}, extra_headers=[("Set-Cookie", cookie)])
+
+            if path == "/api/auth/login":
+                user, tok = self.server.store.login_user(
+                    body.get("username") or "",
+                    body.get("password") or "",
+                    device_label=device_label,
+                )
+                cookie = self._build_auth_cookie(tok)
+                return self._send_json(200, {"user": user}, extra_headers=[("Set-Cookie", cookie)])
+
+            if path == "/api/auth/logout":
+                self.server.store.revoke_user_token(self._extract_user_token())
+                clear = self._build_auth_cookie("", clear=True)
+                return self._send_json(200, {"ok": True}, extra_headers=[("Set-Cookie", clear)])
+
             if path == "/api/matches":
-                state, sess_tok, sess_id = self.server.store.create_match(body, device_label)
+                user = self._require_user()
+                if not user:
+                    return
+                state, sess_tok, sess_id = self.server.store.create_match(
+                    body, device_label, owner_user_id=user["id"]
+                )
                 cookie = self._build_set_cookie(state["id"], sess_tok)
                 resp = self._enrich_for_client(
                     state,
@@ -1241,7 +1505,12 @@ class StrykHandler(BaseHTTPRequestHandler):
                 return self._send_json(201, resp, extra_headers=[("Set-Cookie", cookie)])
 
             if path == "/api/matches/demo":
-                state, sess_tok, sess_id, demo_pin = self.server.store.create_demo_match(device_label)
+                user = self._require_user()
+                if not user:
+                    return
+                state, sess_tok, sess_id, demo_pin = self.server.store.create_demo_match(
+                    device_label, owner_user_id=user["id"]
+                )
                 cookie = self._build_set_cookie(state["id"], sess_tok)
                 resp = self._enrich_for_client(
                     state,
@@ -1405,6 +1674,20 @@ class StrykHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         try:
+            m_del = re.match(r"^/api/matches/([^/]+)$", path)
+            if m_del:
+                match_id = m_del.group(1)
+                user = self._require_user()
+                if not user:
+                    return
+                owner = self.server.store.get_match_owner(match_id)
+                if owner is None:
+                    return self._send_json(404, {"error": "Match not found."})
+                if owner != user["id"]:
+                    return self._send_json(403, {"error": "Only the account that created this match can delete it."})
+                self.server.store.delete_match(match_id)
+                return self._send_json(200, {"ok": True})
+
             m_sess = re.match(r"^/api/matches/([^/]+)/sessions/([^/]+)$", path)
             if m_sess:
                 match_id, target_sid = m_sess.group(1), m_sess.group(2)

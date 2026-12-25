@@ -20,6 +20,8 @@
     theme: localStorage.getItem("stryk_theme") || "light",
     busy: false,
     modalCleanup: null,
+    user: null,
+    authChecked: false,
     newSquadA: [],
     newSquadB: [],
     newImpactA: [],
@@ -268,6 +270,14 @@
 
     if (path === "/new") {
       closeSSE();
+      if (state.authChecked && !state.user) {
+        state.route = "home";
+        window.history.replaceState(null, "", "/");
+        render();
+        await loadMatches();
+        openAuthModal("login", () => navigate("/new"));
+        return;
+      }
       state.route = "new";
       state.newSquadA = [];
       state.newSquadB = [];
@@ -321,13 +331,115 @@
     } catch {}
   }
 
+  async function loadCurrentUser() {
+    try {
+      const data = await api("/api/auth/me");
+      state.user = data.user || null;
+    } catch {
+      state.user = null;
+    } finally {
+      state.authChecked = true;
+    }
+  }
+
   async function loadMatches() {
     try {
       const data = await api("/api/matches");
       state.matches = data.matches || [];
+      if ("user" in data) state.user = data.user || null;
       if (state.route === "home") render();
     } catch (err) {
       toast(err.message, "error");
+    }
+  }
+
+  function openAuthModal(initialMode = "login", onSuccess = null) {
+    let mode = initialMode === "signup" ? "signup" : "login";
+
+    const renderBody = () => `
+      <div class="seg" style="width:100%;margin-bottom:14px;">
+        <button type="button" class="seg-btn ${mode === "login" ? "active" : ""}" id="auth-tab-login" style="flex:1;">Sign In</button>
+        <button type="button" class="seg-btn ${mode === "signup" ? "active" : ""}" id="auth-tab-signup" style="flex:1;">Create Account</button>
+      </div>
+      <form id="auth-form" class="form-grid" style="grid-template-columns:1fr;">
+        ${mode === "signup" ? `
+          <div class="field">
+            <label for="auth-display">Display Name (optional)</label>
+            <input id="auth-display" class="input" placeholder="e.g. Ashwin" autocomplete="name" />
+          </div>
+        ` : ""}
+        <div class="field">
+          <label for="auth-username">Username</label>
+          <input id="auth-username" class="input" placeholder="e.g. ashwin_cric" required minlength="3" maxlength="32" autocomplete="username" />
+          ${mode === "signup" ? `<span class="hint">3–32 characters (letters, numbers, ".", "_", "-").</span>` : ""}
+        </div>
+        <div class="field">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" class="input" type="password" placeholder="${mode === "signup" ? "At least 6 characters" : "Enter password"}" required minlength="${mode === "signup" ? 6 : 1}" autocomplete="${mode === "signup" ? "new-password" : "current-password"}" />
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block" id="auth-submit-btn">
+          ${mode === "signup" ? "Create Account" : "Sign In"}
+        </button>
+      </form>
+      <div class="info-note mt-2" style="font-size:0.78rem;">
+        Your match history stays private to your account across devices. Live spectator links &amp; Match Code + PIN still work without signing in.
+      </div>
+    `;
+
+    const bind = () => {
+      const tLogin = document.getElementById("auth-tab-login");
+      const tSignup = document.getElementById("auth-tab-signup");
+      if (tLogin) tLogin.onclick = () => { mode = "login"; openAuthModal("login", onSuccess); };
+      if (tSignup) tSignup.onclick = () => { mode = "signup"; openAuthModal("signup", onSuccess); };
+      const form = document.getElementById("auth-form");
+      if (form) {
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          const btn = document.getElementById("auth-submit-btn");
+          if (btn) btn.disabled = true;
+          try {
+            const payload = {
+              username: document.getElementById("auth-username").value.trim(),
+              password: document.getElementById("auth-password").value,
+            };
+            if (mode === "signup") {
+              payload.display_name = document.getElementById("auth-display").value.trim();
+            }
+            const data = await api(mode === "signup" ? "/api/auth/signup" : "/api/auth/login", {
+              method: "POST",
+              body: JSON.stringify(payload),
+            });
+            state.user = data.user;
+            closeModal();
+            toast(mode === "signup" ? `Welcome, ${data.user.display_name}!` : `Signed in as ${data.user.display_name}`, "success");
+            await loadMatches();
+            if (typeof onSuccess === "function") {
+              onSuccess(data.user);
+            } else {
+              render();
+            }
+          } catch (err) {
+            if (btn) btn.disabled = false;
+            toast(err.message, "error");
+          }
+        };
+      }
+    };
+
+    openModal(mode === "signup" ? "Create Stryk! Account" : "Sign In to Stryk!", renderBody(), "", bind);
+  }
+
+  async function signOutUser() {
+    try {
+      await api("/api/auth/logout", { method: "POST", body: JSON.stringify({}) });
+    } catch {}
+    state.user = null;
+    state.matches = [];
+    toast("Signed out", "info");
+    if (state.route === "new") {
+      await navigate("/");
+    } else {
+      render();
     }
   }
 
@@ -1508,6 +1620,8 @@
 
   // --- Views ---
   function renderTopbar() {
+    const u = state.user;
+    const initial = u ? (u.display_name || u.username || "?").trim().charAt(0).toUpperCase() : "";
     return `
       <header class="topbar">
         <div class="topbar-inner">
@@ -1521,6 +1635,15 @@
           <div class="topbar-actions">
             ${state.route !== "new" ? `<button class="btn btn-sm" id="nav-pin-unlock">${icons.lock} Resume with Code</button>` : ""}
             <button class="btn btn-sm btn-primary" id="nav-new">${icons.plus} New Match</button>
+            ${u
+              ? `
+                <span class="user-chip" title="Signed in as @${esc(u.username)}">
+                  <span class="user-avatar">${esc(initial)}</span>
+                  <span class="user-name">${esc(u.display_name)}</span>
+                </span>
+                <button class="btn btn-sm btn-ghost" id="nav-signout">Sign Out</button>
+              `
+              : `<button class="btn btn-sm" id="nav-signin">Sign In</button>`}
             <button class="btn btn-icon btn-ghost" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme">
               ${state.theme === "light" ? icons.moon : icons.sun}
             </button>
@@ -1531,7 +1654,23 @@
   }
 
   function renderHome() {
-    const cards = state.matches.length
+    const cards = !state.user
+      ? `
+        <div class="card auth-gate-card">
+          <div class="auth-gate-icon">${icons.lock}</div>
+          <p style="font-size:1.08rem;font-weight:800;color:var(--text);margin:0;">Your match history is private to your account</p>
+          <p class="small muted" style="max-width:460px;margin:0 0 8px;">
+            Sign in or create a free account to see your own match history across devices and start new matches.
+            Others using the same site link won't see your matches.
+          </p>
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <button class="btn btn-primary" id="gate-signin">Sign In</button>
+            <button class="btn" id="gate-signup">Create Account</button>
+          </div>
+          <span class="small muted mt-1">Have a live match link or Match Code? Open the link or tap <strong>Resume with Code</strong> above — no account needed.</span>
+        </div>
+      `
+      : state.matches.length
       ? state.matches.map((m) => `
           <div class="card match-card" data-open-match="${esc(m.id)}">
             <div class="match-card-top">
@@ -1557,13 +1696,16 @@
             </div>
             <div class="match-card-foot">
               <span class="mono" style="font-weight:700;">${esc(m.match_code)}</span>
-              <span>${m.result ? esc(m.result.summary) : `Updated ${formatRelTime(m.updated_at)}`}</span>
+              <span class="match-card-foot-actions">
+                <span>${m.result ? esc(m.result.summary) : `Updated ${formatRelTime(m.updated_at)}`}</span>
+                <button type="button" class="card-del-btn" data-delete-match="${esc(m.id)}" data-delete-title="${esc(m.title)}" title="Delete match">Delete</button>
+              </span>
             </div>
           </div>
         `).join("")
       : `
         <div class="card empty-state" style="grid-column:1 / -1;">
-          <p style="font-size:1.05rem;font-weight:700;color:var(--text);margin:0 0 6px;">No matches scored yet</p>
+          <p style="font-size:1.05rem;font-weight:700;color:var(--text);margin:0 0 6px;">No matches in your account yet</p>
           <p class="small" style="margin:0 0 16px;">Create your first match or load the live demo to test ball-by-ball scoring & device handoff.</p>
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
             <button class="btn btn-primary" id="empty-new">${icons.plus} Start New Match</button>
@@ -1604,8 +1746,8 @@
         </section>
 
         <div class="section-head">
-          <h2>Matches</h2>
-          <button class="btn btn-sm btn-ghost" id="refresh-matches">Refresh</button>
+          <h2>${state.user ? "Your Matches" : "Matches"}</h2>
+          ${state.user ? `<button class="btn btn-sm btn-ghost" id="refresh-matches">Refresh</button>` : ""}
         </div>
         <div class="match-grid">${cards}</div>
       </main>
@@ -2316,16 +2458,32 @@
   }
 
   function bindEvents() {
+    const goNewMatch = () => {
+      if (!state.user) {
+        openAuthModal("login", () => navigate("/new"));
+        return;
+      }
+      navigate("/new");
+    };
+
     const navHome = document.getElementById("nav-home");
     if (navHome) navHome.onclick = () => navigate("/");
     const navNew = document.getElementById("nav-new");
-    if (navNew) navNew.onclick = () => navigate("/new");
+    if (navNew) navNew.onclick = goNewMatch;
     const navPin = document.getElementById("nav-pin-unlock");
     if (navPin) navPin.onclick = () => openPinModal(state.match ? state.match.match_code : "");
+    const navSignIn = document.getElementById("nav-signin");
+    if (navSignIn) navSignIn.onclick = () => openAuthModal("login");
+    const navSignOut = document.getElementById("nav-signout");
+    if (navSignOut) navSignOut.onclick = signOutUser;
     const themeBtn = document.getElementById("theme-toggle");
     if (themeBtn) themeBtn.onclick = toggleTheme;
 
     const loadDemo = async () => {
+      if (!state.user) {
+        openAuthModal("login", () => loadDemo());
+        return;
+      }
       try {
         const data = await api("/api/matches/demo", { method: "POST", body: JSON.stringify({}) });
         state.match = data.match;
@@ -2340,21 +2498,47 @@
         toast(`Demo match loaded! Match Code: ${data.match.match_code} · Recovery PIN: ${data.demo_pin}`, "success");
         render();
       } catch (err) {
+        if (err.code === "AUTH_REQUIRED") {
+          openAuthModal("login", () => loadDemo());
+          return;
+        }
         toast(err.message, "error");
       }
     };
 
     if (state.route === "home") {
+      const gateSignIn = document.getElementById("gate-signin");
+      if (gateSignIn) gateSignIn.onclick = () => openAuthModal("login");
+      const gateSignUp = document.getElementById("gate-signup");
+      if (gateSignUp) gateSignUp.onclick = () => openAuthModal("signup");
       const heroNew = document.getElementById("hero-new");
-      if (heroNew) heroNew.onclick = () => navigate("/new");
+      if (heroNew) heroNew.onclick = goNewMatch;
       const heroDemo = document.getElementById("hero-demo");
       if (heroDemo) heroDemo.onclick = loadDemo;
       const emptyNew = document.getElementById("empty-new");
-      if (emptyNew) emptyNew.onclick = () => navigate("/new");
+      if (emptyNew) emptyNew.onclick = goNewMatch;
       const emptyDemo = document.getElementById("empty-demo");
       if (emptyDemo) emptyDemo.onclick = loadDemo;
       const refresh = document.getElementById("refresh-matches");
       if (refresh) refresh.onclick = loadMatches;
+      document.querySelectorAll("[data-delete-match]").forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const title = btn.dataset.deleteTitle || "this match";
+          if (!confirm(`Delete "${title}" from your match history? This cannot be undone.`)) return;
+          try {
+            await api(`/api/matches/${encodeURIComponent(btn.dataset.deleteMatch)}`, { method: "DELETE" });
+            toast("Match deleted", "success");
+            await loadMatches();
+          } catch (err) {
+            if (err.code === "AUTH_REQUIRED") {
+              openAuthModal("login");
+              return;
+            }
+            toast(err.message, "error");
+          }
+        };
+      });
       document.querySelectorAll("[data-open-match]").forEach((card) => {
         card.onclick = () => navigate(`/match/${card.dataset.openMatch}`);
       });
@@ -2673,6 +2857,10 @@
             toast(`Match created! Code: ${data.match.match_code}`, "success");
             render();
           } catch (err) {
+            if (err.code === "AUTH_REQUIRED") {
+              openAuthModal("login");
+              return;
+            }
             toast(err.message, "error");
           }
         };
@@ -2802,7 +2990,10 @@
   }
 
   // --- Boot ---
-  loadServerInfo();
-  navigate(window.location.pathname, false);
+  (async () => {
+    loadServerInfo();
+    await loadCurrentUser();
+    await navigate(window.location.pathname, false);
+  })();
 })();
 
