@@ -98,6 +98,7 @@ html, body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   min-height: 100vh;
+  overflow-x: clip;
 }
 
 .tabular { font-variant-numeric: tabular-nums; }
@@ -108,6 +109,7 @@ a { color: inherit; text-decoration: none; }
 button, input, select, textarea {
   font-family: inherit;
   font-size: inherit;
+  touch-action: manipulation;
 }
 
 /* Header */
@@ -128,6 +130,29 @@ button, input, select, textarea {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.topbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.topbar-auth {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.topbar-primary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .brand {
@@ -408,7 +433,7 @@ button, input, select, textarea {
 /* Match Grid */
 .match-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
   gap: 14px;
 }
 
@@ -460,6 +485,8 @@ button, input, select, textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   font-size: 0.78rem;
   color: var(--text-muted);
 }
@@ -986,7 +1013,7 @@ button, input, select, textarea {
 }
 
 /* Tables */
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 
 table.score-table {
   width: 100%;
@@ -1840,13 +1867,213 @@ table.score-table .num { text-align: right; font-variant-numeric: tabular-nums; 
   .home-hero { grid-template-columns: 1fr; padding: 24px 20px; }
 }
 
+@media (max-width: 680px) {
+  .topbar-inner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .topbar-row {
+    width: 100%;
+    gap: 8px;
+  }
+  .topbar-auth {
+    gap: 5px;
+  }
+  .topbar-primary {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .topbar-primary .btn {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 0.82rem;
+  }
+  .user-chip {
+    max-width: 120px;
+    padding: 3px 8px 3px 3px;
+    font-size: 0.76rem;
+  }
+  .user-avatar {
+    width: 22px;
+    height: 22px;
+    font-size: 0.7rem;
+  }
+  .brand-sub { display: none; }
+
+  /* Prevent iOS Safari zoom on input focus */
+  .input, .select, .textarea {
+    font-size: 16px;
+  }
+}
+
 @media (max-width: 560px) {
+  .container, .container-narrow {
+    padding: 12px 12px calc(56px + env(safe-area-inset-bottom));
+  }
+  .card-pad { padding: 14px; }
+
+  /* Home hero */
+  .home-hero {
+    padding: 20px 16px;
+    gap: 16px;
+    border-radius: var(--radius);
+    margin-bottom: 18px;
+  }
+  .home-hero h1 { font-size: 1.55rem; }
+  .home-hero p { font-size: 0.9rem; margin-bottom: 14px; }
+  .hero-ctas {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .hero-ctas .btn-lg {
+    padding: 10px 12px;
+    font-size: 0.86rem;
+    white-space: normal;
+    text-align: center;
+  }
+  .hero-features { padding: 14px; gap: 10px; }
+
+  /* Match cards & forms */
+  .match-grid { grid-template-columns: 1fr; gap: 10px; }
+  .match-card { padding: 14px; }
+  .match-card-foot-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: auto;
+  }
   .form-grid { grid-template-columns: 1fr; }
   .field.span-2 { grid-column: span 1; }
   .players-grid { grid-template-columns: 1fr; }
-  .topbar-inner { padding: 10px 12px; }
-  .brand-sub { display: none; }
-  .container, .container-narrow { padding: 14px 12px 56px; }
-  .sb-score { font-size: 2.5rem; }
+  .squad-chip-name { max-width: 125px; }
+
+  /* Scoreboard hero */
+  .scoreboard-hero {
+    padding: 15px 14px;
+    border-radius: var(--radius);
+  }
+  .sb-main {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .sb-score { font-size: 2.35rem; }
+  .sb-overs { font-size: 1rem; }
+  .sb-stats {
+    width: 100%;
+    justify-content: space-between;
+    gap: 10px 14px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .sb-stat-val { font-size: 0.98rem; }
+  .sb-footer {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 0.82rem;
+  }
+
+  /* Status strip */
+  .status-strip {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .status-left { font-size: 0.8rem; gap: 6px; }
+  .status-right {
+    width: 100%;
+    display: flex;
+    gap: 6px;
+  }
+  .status-right .btn {
+    flex: 1 1 auto;
+    font-size: 0.8rem;
+    padding: 7px 10px;
+  }
+
+  /* Tabs fit all 4 neatly without horizontal scrolling */
+  .tabs { padding: 3px; gap: 2px; }
+  .tab-btn {
+    padding: 8px 6px;
+    font-size: 0.78rem;
+  }
+
+  /* Scoring pad */
+  .runs-grid { gap: 7px; }
+  .score-btn { height: 56px; font-size: 1.3rem; border-radius: 12px; }
+  .extras-grid { gap: 6px; }
+  .extra-btn { height: 44px; font-size: 0.8rem; }
+  .wicket-btn { height: 48px; font-size: 0.95rem; }
+
+  /* Scorecard tables */
+  table.score-table { font-size: 0.78rem; }
+  table.score-table th { padding: 7px 6px; font-size: 0.66rem; }
+  table.score-table td { padding: 8px 6px; }
+  .dismissal-sub { font-size: 0.68rem; }
+
+  /* Summary card & Awards */
+  .summary-card { padding: 14px; gap: 10px; }
+  .summary-card-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .summary-card-actions .btn {
+    width: 100%;
+    font-size: 0.8rem;
+    padding: 8px 8px;
+    white-space: normal;
+    text-align: center;
+  }
+  .awards-panel { padding: 14px 12px; }
+  .awards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .awards-grid .award-card:last-child:nth-child(odd) {
+    grid-column: span 2;
+  }
+  .award-winner {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* Over rows & commentary */
+  .over-strip { padding: 10px; gap: 8px; }
+  .over-row { gap: 8px; }
+  .comm-item { gap: 8px; font-size: 0.83rem; }
+  .comm-over { min-width: 28px; }
+
+  /* Impact sub modal */
+  .impact-status-grid { grid-template-columns: 1fr; }
+
+  /* Modals as clean phone sheets */
+  .modal-backdrop {
+    padding: 10px;
+    align-items: flex-end;
+  }
+  .modal {
+    max-height: 92dvh;
+    border-radius: 18px;
+  }
+  .modal-header { padding: 13px 15px; }
+  .modal-body { padding: 14px 15px; }
+  .modal-footer { padding: 12px 15px; }
+
+  /* Toast above home indicator */
+  #toast-root {
+    bottom: calc(14px + env(safe-area-inset-bottom));
+    width: calc(100vw - 24px);
+  }
+  .auth-gate-card { padding: 26px 16px; }
+}
+
+@media (max-width: 380px) {
+  .hero-ctas { grid-template-columns: 1fr; }
+  .summary-card-actions { grid-template-columns: 1fr; }
+  #nav-signout { padding: 6px 6px; font-size: 0.74rem; }
+  .user-chip { max-width: 96px; }
 }
 

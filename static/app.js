@@ -357,9 +357,9 @@
     let mode = initialMode === "signup" ? "signup" : "login";
 
     const renderBody = () => `
-      <div class="seg" style="width:100%;margin-bottom:14px;">
-        <button type="button" class="seg-btn ${mode === "login" ? "active" : ""}" id="auth-tab-login" style="flex:1;">Sign In</button>
-        <button type="button" class="seg-btn ${mode === "signup" ? "active" : ""}" id="auth-tab-signup" style="flex:1;">Create Account</button>
+      <div class="segmented" style="width:100%;margin-bottom:14px;">
+        <button type="button" class="seg-btn ${mode === "login" ? "active" : ""}" id="auth-tab-login">Sign In</button>
+        <button type="button" class="seg-btn ${mode === "signup" ? "active" : ""}" id="auth-tab-signup">Create Account</button>
       </div>
       <form id="auth-form" class="form-grid" style="grid-template-columns:1fr;">
         ${mode === "signup" ? `
@@ -1625,28 +1625,32 @@
     return `
       <header class="topbar">
         <div class="topbar-inner">
-          <div class="brand" id="nav-home" role="button" tabindex="0">
-            <div class="brand-mark">${icons.ball}</div>
-            <div>
-              <span>Stryk!</span>
-              <span class="brand-sub">Umpire-Only Cricket Scoring</span>
+          <div class="topbar-row">
+            <div class="brand" id="nav-home" role="button" tabindex="0">
+              <div class="brand-mark">${icons.ball}</div>
+              <div>
+                <span>Stryk!</span>
+                <span class="brand-sub">Umpire-Only Cricket Scoring</span>
+              </div>
+            </div>
+            <div class="topbar-auth">
+              ${u
+                ? `
+                  <span class="user-chip" title="Signed in as @${esc(u.username)}">
+                    <span class="user-avatar">${esc(initial)}</span>
+                    <span class="user-name">${esc(u.display_name)}</span>
+                  </span>
+                  <button class="btn btn-sm btn-ghost" id="nav-signout">Sign Out</button>
+                `
+                : `<button class="btn btn-sm" id="nav-signin">Sign In</button>`}
+              <button class="btn btn-icon btn-ghost" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme">
+                ${state.theme === "light" ? icons.moon : icons.sun}
+              </button>
             </div>
           </div>
-          <div class="topbar-actions">
+          <div class="topbar-primary">
             ${state.route !== "new" ? `<button class="btn btn-sm" id="nav-pin-unlock">${icons.lock} Resume with Code</button>` : ""}
             <button class="btn btn-sm btn-primary" id="nav-new">${icons.plus} New Match</button>
-            ${u
-              ? `
-                <span class="user-chip" title="Signed in as @${esc(u.username)}">
-                  <span class="user-avatar">${esc(initial)}</span>
-                  <span class="user-name">${esc(u.display_name)}</span>
-                </span>
-                <button class="btn btn-sm btn-ghost" id="nav-signout">Sign Out</button>
-              `
-              : `<button class="btn btn-sm" id="nav-signin">Sign In</button>`}
-            <button class="btn btn-icon btn-ghost" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme">
-              ${state.theme === "light" ? icons.moon : icons.sun}
-            </button>
           </div>
         </div>
       </header>
