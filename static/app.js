@@ -1627,7 +1627,7 @@
         <div class="topbar-inner">
           <div class="topbar-row">
             <div class="brand" id="nav-home" role="button" tabindex="0">
-              <div class="brand-mark">${icons.ball}</div>
+              <div class="brand-mark"><img src="/static/logo.png" alt="Stryk!" class="brand-logo-img" /></div>
               <div>
                 <span>Stryk!</span>
                 <span class="brand-sub">Umpire-Only Cricket Scoring</span>
