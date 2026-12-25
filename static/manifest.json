@@ -4,8 +4,8 @@
   "description": "Real-time cricket scoring with umpire-only edit lock, device handoff links, match awards, and PDF scorecards.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#141414",
-  "theme_color": "#141414",
+  "background_color": "#161413",
+  "theme_color": "#161413",
   "icons": [
     {
       "src": "/static/logo.png",
