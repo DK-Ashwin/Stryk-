@@ -17,7 +17,7 @@
     handoffPreview: null,
     serverInfo: null,
     battery: null, // { level, charging }
-    theme: localStorage.getItem("stryk_theme") || "light",
+    theme: localStorage.getItem("stryk_theme") || "dark",
     busy: false,
     modalCleanup: null,
     user: null,
