@@ -2419,6 +2419,9 @@ table.score-table .num { text-align: right; font-variant-numeric: tabular-nums; 
     white-space: normal;
     text-align: center;
   }
+  .summary-card-actions .btn:last-child:nth-child(odd) {
+    grid-column: span 2;
+  }
   .awards-panel { padding: 14px 12px; }
   .awards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
   .awards-grid .award-card:last-child:nth-child(odd) {

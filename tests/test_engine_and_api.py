@@ -745,6 +745,73 @@ class ServerIntegrationTests(unittest.TestCase):
             self.assertIn("Shubman", joined)
             self.assertIn("Hardik", joined)
 
+    def test_super_over_tie_and_second_super_over(self):
+        m = _meta(overs=1, players_per_side=5)
+        events = [{"seq": 1, "event_type": "start_innings", "payload": {"striker": "A1", "non_striker": "A2", "bowler": "B1"}}]
+        st = replay_match(m, events)
+        # Cannot start Super Over before match is tied
+        with self.assertRaises(ValueError):
+            _apply(events, "start_super_over", {"striker": "B1", "non_striker": "B2", "bowler": "A1"}, m)
+
+        # Innings 1: Alpha scores 10
+        for r in [2, 2, 2, 2, 1, 1]:
+            st = _apply(events, "ball", {"bat_runs": r}, m)
+        # Innings 2: Beta ties at 10
+        st = _apply(events, "start_innings", {"striker": "B1", "non_striker": "B2", "bowler": "A1"}, m)
+        for r in [4, 2, 1, 1, 1, 1]:
+            st = _apply(events, "ball", {"bat_runs": r}, m)
+        self.assertEqual(st["status"], "completed")
+        self.assertEqual(st["result"]["type"], "tie")
+        self.assertEqual(st["result"]["summary"], "Match Tied")
+
+        # Start Super Over 1 (Beta bats first, 1 over, 2 wickets max)
+        st = _apply(events, "start_super_over", {"striker": "B1", "non_striker": "B2", "bowler": "A1"}, m)
+        so1 = st["innings"][-1]
+        self.assertTrue(so1["is_super_over"])
+        self.assertEqual(so1["batting_team"], "Beta")
+        self.assertEqual(so1["max_overs"], 1)
+        self.assertEqual(so1["max_wickets"], 2)
+        self.assertEqual(so1["label"], "Super Over - Inn 1".replace("-", "—"))
+
+        # Beta loses 2 wickets (all out in Super Over after 2 balls) with 6 runs
+        st = _apply(events, "ball", {"bat_runs": 6}, m)
+        st = _apply(events, "ball", {"is_wicket": True, "wicket_kind": "bowled", "out_batter": "B1", "next_batter": "B3"}, m)
+        st = _apply(events, "ball", {"is_wicket": True, "wicket_kind": "lbw", "out_batter": "B3"}, m)
+        self.assertEqual(st["status"], "innings_break")
+        self.assertEqual(st["innings"][-1]["runs"], 6)
+        self.assertEqual(st["innings"][-1]["end_reason"], "all_out")
+
+        # Alpha ties Super Over 1 at 6
+        st = _apply(events, "start_innings", {"striker": "A1", "non_striker": "A2", "bowler": "B1"}, m)
+        self.assertEqual(st["innings"][-1]["target"], 7)
+        for r in [1, 1, 1, 1, 1, 1]:
+            st = _apply(events, "ball", {"bat_runs": r}, m)
+        self.assertEqual(st["status"], "completed")
+        self.assertEqual(st["result"]["type"], "tie")
+        self.assertEqual(st["result"]["summary"], "Super Over Tied")
+
+        # Start Super Over 2 (Alpha bats first now since Alpha batted second in SO1)
+        st = _apply(events, "start_super_over", {"striker": "A1", "non_striker": "A2", "bowler": "B1"}, m)
+        self.assertEqual(st["innings"][-1]["label"], "Super Over 2 — Inn 1")
+        for r in [6, 0, 0, 0, 0, 0]:
+            st = _apply(events, "ball", {"bat_runs": r}, m)
+        # Beta chases down 7 in 2 balls -> wins Super Over 2!
+        st = _apply(events, "start_innings", {"striker": "B1", "non_striker": "B2", "bowler": "A1"}, m)
+        st = _apply(events, "ball", {"bat_runs": 4}, m)
+        st = _apply(events, "ball", {"bat_runs": 4}, m)
+        self.assertEqual(st["status"], "completed")
+        self.assertEqual(st["result"]["winner"], "Beta")
+        self.assertTrue(st["result"]["is_super_over"])
+        self.assertIn("won the Super Over 2", st["result"]["summary"])
+
+        # Main match awards ignore Super Over 6s (Alpha/Beta hit 0 sixes in main match!)
+        self.assertFalse(st["awards"]["by_key"]["most_sixes"]["has_winner"])
+
+        # PDF includes Super Over headings
+        pdf = build_match_pdf(st)
+        self.assertIn(b"Super Over", pdf)
+        self.assertIn(b"Super Over 2", pdf)
+
 
 if __name__ == "__main__":
     unittest.main()

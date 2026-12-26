@@ -681,8 +681,11 @@ def _draw_highlights(pdf: _PDFCanvas, state: dict[str, Any]) -> None:
 def _draw_innings_header(pdf: _PDFCanvas, inn: dict[str, Any]) -> None:
     h = 26.0
     y0 = pdf.y - h
-    pdf.rounded_rect(MARGIN_X, y0, CONTENT_W, h, 4.0, fill=C_EMERALD_DARK)
-    left_title = f"Innings {inn['number']}: {inn['batting_team']}"
+    is_so = bool(inn.get("is_super_over"))
+    bar_color = (0.573, 0.251, 0.055) if is_so else C_EMERALD_DARK
+    pdf.rounded_rect(MARGIN_X, y0, CONTENT_W, h, 4.0, fill=bar_color)
+    inn_label = inn.get("label") or f"Innings {inn['number']}"
+    left_title = f"{inn_label}: {inn['batting_team']}"
     if inn.get("target") is not None:
         left_title += f"  (Target {inn['target']})"
     pdf.text(MARGIN_X + 10.0, y0 + 9.0, left_title, 10.2, color=C_WHITE, bold=True, max_width=CONTENT_W - 180.0)

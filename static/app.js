@@ -1083,30 +1083,66 @@
     return { refresh: () => { if (isOpen) renderMenu(false); }, close };
   }
 
-  function openSetOpenersModal(isSecondInnings = false) {
+  function openSetOpenersModal(mode = false) {
+    const isSuperOverStart = mode === "super_over";
+    const isSecondInnings = mode === true || mode === "second";
     const inn = activeInnings();
-    const battingTeam = isSecondInnings ? inn.bowling_team : inn.batting_team;
-    const bowlingTeam = isSecondInnings ? inn.batting_team : inn.bowling_team;
+    const isSuperOverChase = isSecondInnings && Boolean(inn.is_super_over);
+
+    // Super Over rule: team that batted second bats first in the Super Over
+    const battingTeam = isSuperOverStart
+      ? inn.batting_team
+      : (isSecondInnings ? inn.bowling_team : inn.batting_team);
+    const bowlingTeam = isSuperOverStart
+      ? inn.bowling_team
+      : (isSecondInnings ? inn.batting_team : inn.bowling_team);
     const batSquad = squadForTeam(battingTeam);
     const bowlSquad = squadForTeam(bowlingTeam);
-    const title = isSecondInnings ? `Start 2nd Innings — ${battingTeam}` : `Set Opening Players — ${battingTeam}`;
+    const nextSoNum = (state.match.innings.filter((x) => x.is_super_over).length / 2) + 1;
+    const soLabel = nextSoNum === 1 ? "Super Over" : `Super Over ${nextSoNum}`;
+
+    const title = isSuperOverStart
+      ? `Start ${soLabel} — ${battingTeam}`
+      : isSuperOverChase
+      ? `Start Super Over Chase — ${battingTeam}`
+      : isSecondInnings
+      ? `Start 2nd Innings — ${battingTeam}`
+      : `Set Opening Players — ${battingTeam}`;
+
+    const banner = isSuperOverStart
+      ? `<div class="info-note mb-2"><strong>${esc(soLabel)}: 1 over · 2 wickets max.</strong> ${esc(battingTeam)} (who batted second) bats first.</div>`
+      : isSuperOverChase
+      ? `<div class="info-note mb-2"><strong>Target: ${inn.runs + 1} runs</strong> in 1 over (2 wickets max)</div>`
+      : isSecondInnings
+      ? `<div class="info-note mb-2"><strong>Target: ${inn.runs + 1} runs</strong> in ${state.match.overs} overs</div>`
+      : "";
+
+    const submitLabel = isSuperOverStart
+      ? `Start ${soLabel}`
+      : isSuperOverChase
+      ? "Start Super Over Chase"
+      : isSecondInnings
+      ? "Start 2nd Innings"
+      : "Save Players & Start";
+
+    const prefill = !isSecondInnings && !isSuperOverStart;
 
     const html = `
-      ${isSecondInnings ? `<div class="info-note mb-2"><strong>Target: ${inn.runs + 1} runs</strong> in ${state.match.overs} overs</div>` : ""}
+      ${banner}
       <form id="openers-form" class="form-grid" style="grid-template-columns:1fr;">
         <div class="field">
           <label for="op-s">Striker (${esc(battingTeam)})</label>
-          ${renderComboInput("op-s", "Search or select striker", !isSecondInnings && inn.striker ? inn.striker : "", true)}
+          ${renderComboInput("op-s", "Search or select striker", prefill && inn.striker ? inn.striker : "", true)}
         </div>
         <div class="field">
           <label for="op-ns">Non-Striker (${esc(battingTeam)})</label>
-          ${renderComboInput("op-ns", "Search or select non-striker", !isSecondInnings && inn.non_striker ? inn.non_striker : "", true)}
+          ${renderComboInput("op-ns", "Search or select non-striker", prefill && inn.non_striker ? inn.non_striker : "", true)}
         </div>
         <div class="field">
           <label for="op-bw">Opening Bowler (${esc(bowlingTeam)})</label>
-          ${renderComboInput("op-bw", "Search or select opening bowler", !isSecondInnings && inn.current_bowler ? inn.current_bowler : "", true)}
+          ${renderComboInput("op-bw", "Search or select opening bowler", prefill && inn.current_bowler ? inn.current_bowler : "", true)}
         </div>
-        <button type="submit" class="btn btn-primary btn-lg btn-block mt-1">${isSecondInnings ? "Start 2nd Innings" : "Save Players & Start"}</button>
+        <button type="submit" class="btn btn-primary btn-lg btn-block mt-1">${esc(submitLabel)}</button>
       </form>
     `;
     openModal(title, html, "", () => {
@@ -1135,7 +1171,10 @@
           toast("Striker and non-striker must be different players.", "error");
           return;
         }
-        const res = await sendEvent(isSecondInnings ? "start_innings" : "update_openers", {
+        const evType = isSuperOverStart
+          ? "start_super_over"
+          : (isSecondInnings ? "start_innings" : "update_openers");
+        const res = await sendEvent(evType, {
           striker,
           non_striker,
           bowler,
@@ -2064,8 +2103,8 @@
       ? `<span>Innings break — ${esc(inn.bowling_team)} need <strong>${inn.runs + 1}</strong> to win</span>`
       : `<span>${esc(m.toss_winner)} won toss & chose to ${esc(m.toss_decision)}</span>`;
 
-    const prevSummary = m.innings.length === 2
-      ? `<div class="small" style="color:var(--hero-muted);">${esc(firstInn.batting_team)}: <strong style="color:#fff;">${firstInn.runs}/${firstInn.wickets}</strong> (${esc(firstInn.overs_display)} ov)</div>`
+    const prevSummary = m.innings.length >= 2
+      ? `<div class="small" style="color:var(--hero-muted);">${esc(m.innings[m.innings.length - 2].batting_team)}: <strong style="color:#fff;">${m.innings[m.innings.length - 2].runs}/${m.innings[m.innings.length - 2].wickets}</strong> (${esc(m.innings[m.innings.length - 2].overs_display)} ov)</div>`
       : "";
 
     const scoreboard = `
@@ -2080,7 +2119,7 @@
         </div>
         <div class="sb-main">
           <div>
-            <div class="sb-batting-label">${esc(inn.batting_team)} · Innings ${inn.number}</div>
+            <div class="sb-batting-label">${esc(inn.batting_team)} · ${esc(inn.label || `Innings ${inn.number}`)}</div>
             <div class="sb-score-line tabular">
               <span class="sb-score">${inn.runs}/${inn.wickets}</span>
               <span class="sb-overs">(${esc(inn.overs_display)} / ${inn.max_overs} ov)</span>
@@ -2181,6 +2220,9 @@
       ? renderOversTab(m)
       : renderCommentaryTab(m);
 
+    const isTie = m.status === "completed" && m.result && m.result.type === "tie";
+    const nextSoNum = (m.innings.filter((x) => x.is_super_over).length / 2) + 1;
+    const nextSoLabel = nextSoNum === 1 ? "Super Over" : `Super Over ${nextSoNum}`;
     const pdfUrl = `/api/matches/${encodeURIComponent(m.id)}/scorecard.pdf`;
     const matchCompleteCard = m.status === "completed"
       ? `
@@ -2188,10 +2230,11 @@
           <div class="summary-card-main">
             <div class="summary-card-title">${icons.shield} Match Summary — ${esc(m.result ? m.result.summary : "Match Completed")}</div>
             <div class="summary-card-scores tabular">
-              ${m.innings.map((i) => `<span><strong>${esc(i.batting_team)}:</strong> ${i.runs}/${i.wickets} <span class="muted">(${esc(i.overs_display)}/${i.max_overs} ov)</span></span>`).join("")}
+              ${m.innings.map((i) => `<span><strong>${esc(i.batting_team)}${i.is_super_over ? " (SO)" : ""}:</strong> ${i.runs}/${i.wickets} <span class="muted">(${esc(i.overs_display)}/${i.max_overs} ov)</span></span>`).join("")}
             </div>
           </div>
           <div class="summary-card-actions">
+            ${isTie && state.isUmpire ? `<button class="btn btn-amber btn-sm" id="start-super-over-btn">${icons.zap} Start ${esc(nextSoLabel)}</button>` : ""}
             <button class="btn btn-sm" id="view-full-scorecard-btn">View Full Scorecard</button>
             <a class="btn btn-primary btn-sm" href="${pdfUrl}" download data-pdf-download>${icons.download} Download Summary PDF</a>
           </div>
@@ -2230,17 +2273,23 @@
 
     let promptBanner = "";
     if (m.status === "innings_break") {
+      const chaseLabel = inn.is_super_over ? "Start Super Over Chase" : "Start 2nd Innings";
+      const doneLabel = inn.is_super_over ? `${inn.label || "Super Over"} Complete` : "1st Innings Complete";
       promptBanner = `
         <div class="alert-prompt">
-          <strong>1st Innings Complete (${inn.runs}/${inn.wickets} in ${inn.overs_display} ov)</strong>
-          <button class="btn btn-primary btn-block" id="start-2nd-btn">Start 2nd Innings (${esc(inn.bowling_team)} chase ${inn.runs + 1})</button>
+          <strong>${esc(doneLabel)} (${inn.runs}/${inn.wickets} in ${inn.overs_display} ov)</strong>
+          <button class="btn btn-primary btn-block" id="start-2nd-btn">${esc(chaseLabel)} (${esc(inn.bowling_team)} chase ${inn.runs + 1})</button>
         </div>
       `;
     } else if (m.status === "completed") {
       const pdfUrl = `/api/matches/${encodeURIComponent(m.id)}/scorecard.pdf`;
+      const isTie = m.result && m.result.type === "tie";
+      const nextSoNum = (m.innings.filter((x) => x.is_super_over).length / 2) + 1;
+      const nextSoLabel = nextSoNum === 1 ? "Super Over" : `Super Over ${nextSoNum}`;
       promptBanner = `
-        <div class="alert-prompt" style="background:var(--brand-soft);border-color:var(--emerald);">
-          <strong style="color:var(--emerald-text);">Match Completed! ${esc(m.result ? m.result.summary : "")}</strong>
+        <div class="alert-prompt" style="background:var(--brand-soft);border-color:var(--brand);">
+          <strong>${isTie ? "Match Tied!" : "Match Completed!"} ${esc(m.result ? m.result.summary : "")}</strong>
+          ${isTie ? `<button class="btn btn-amber btn-block" id="pad-super-over-btn">${icons.zap} Start ${esc(nextSoLabel)} (1 over · 2 wkts)</button>` : ""}
           <a class="btn btn-primary btn-block" href="${pdfUrl}" download data-pdf-download>${icons.download} Download Summary PDF</a>
         </div>
       `;
@@ -2348,8 +2397,8 @@
     const awardsBlock = m.status !== "completed" ? renderAwardsSection(m) : "";
     return toolbar + awardsBlock + m.innings.map((inn) => `
       <div class="card mb-2" style="overflow:hidden;">
-        <div style="padding:13px 16px;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
-          <strong>${esc(inn.batting_team)} — Innings ${inn.number}</strong>
+        <div style="padding:13px 16px;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong>${esc(inn.batting_team)} — ${esc(inn.label || `Innings ${inn.number}`)}${inn.is_super_over ? ` <span class="badge badge-warn" style="margin-left:4px;font-size:0.62rem;">Super Over</span>` : ""}</strong>
           <strong class="tabular">${inn.runs}/${inn.wickets} <span class="small muted">(${esc(inn.overs_display)}/${inn.max_overs} ov)</span></strong>
         </div>
         <div class="table-wrap">
@@ -3434,7 +3483,11 @@
         const setOpeners = document.getElementById("set-openers-btn");
         if (setOpeners) setOpeners.onclick = () => openSetOpenersModal(false);
         const start2nd = document.getElementById("start-2nd-btn");
-        if (start2nd) start2nd.onclick = () => openSetOpenersModal(true);
+        if (start2nd) start2nd.onclick = () => openSetOpenersModal("second");
+        const startSo = document.getElementById("start-super-over-btn");
+        if (startSo) startSo.onclick = () => openSetOpenersModal("super_over");
+        const padSo = document.getElementById("pad-super-over-btn");
+        if (padSo) padSo.onclick = () => openSetOpenersModal("super_over");
         const pickBat = document.getElementById("pick-batter-btn");
         if (pickBat) pickBat.onclick = () => openBatterModal("auto");
         const pickBowl = document.getElementById("pick-bowler-btn");

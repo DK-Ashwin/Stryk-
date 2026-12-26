@@ -80,9 +80,19 @@ def _new_innings(
     max_overs: int,
     max_wickets: int,
     target: int | None = None,
+    is_super_over: bool = False,
+    super_over_number: int | None = None,
 ) -> dict[str, Any]:
+    if is_super_over:
+        so_prefix = "Super Over" if (super_over_number or 1) == 1 else f"Super Over {super_over_number}"
+        label = f"{so_prefix} — Inn {1 if target is None else 2}"
+    else:
+        label = f"Innings {number}"
     return {
         "number": number,
+        "label": label,
+        "is_super_over": is_super_over,
+        "super_over_number": super_over_number,
         "batting_team": batting_team,
         "bowling_team": bowling_team,
         "max_overs": max_overs,
@@ -220,31 +230,45 @@ def _ball_label(
 def _compute_result(match_meta: dict[str, Any], innings_list: list[dict[str, Any]]) -> dict[str, Any] | None:
     if len(innings_list) < 2:
         return None
-    inn1, inn2 = innings_list[0], innings_list[1]
+    inn1, inn2 = innings_list[-2], innings_list[-1]
     if inn2["status"] != "completed":
         return None
+    is_so = bool(inn1.get("is_super_over"))
+    so_num = inn1.get("super_over_number") or 1
+    so_label = "Super Over" if so_num == 1 else f"Super Over {so_num}"
     target = inn1["runs"] + 1
     if inn2["runs"] >= target:
         wickets_left = max(1, inn2["max_wickets"] - inn2["wickets"])
         balls_left = max(0, inn2["max_overs"] * 6 - inn2["legal_balls"])
         suffix = "wicket" if wickets_left == 1 else "wickets"
         detail = f"with {balls_left} ball{'s' if balls_left != 1 else ''} remaining" if balls_left > 0 else ""
+        if is_so:
+            summary = f"{inn2['batting_team']} won the {so_label} by {wickets_left} {suffix}" + (f" ({detail})" if detail else "")
+        else:
+            summary = f"{inn2['batting_team']} won by {wickets_left} {suffix}" + (f" ({detail})" if detail else "")
         return {
             "winner": inn2["batting_team"],
-            "summary": f"{inn2['batting_team']} won by {wickets_left} {suffix}" + (f" ({detail})" if detail else ""),
+            "summary": summary,
             "type": "win_chasing",
+            "is_super_over": is_so,
         }
     if inn2["runs"] == inn1["runs"]:
         return {
             "winner": None,
-            "summary": "Match Tied",
+            "summary": f"{so_label} Tied" if is_so else "Match Tied",
             "type": "tie",
+            "is_super_over": is_so,
         }
     margin = inn1["runs"] - inn2["runs"]
+    if is_so:
+        summary = f"{inn1['batting_team']} won the {so_label} by {margin} run{'s' if margin != 1 else ''}"
+    else:
+        summary = f"{inn1['batting_team']} won by {margin} run{'s' if margin != 1 else ''}"
     return {
         "winner": inn1["batting_team"],
-        "summary": f"{inn1['batting_team']} won by {margin} run{'s' if margin != 1 else ''}",
+        "summary": summary,
         "type": "win_defending",
+        "is_super_over": is_so,
     }
 
 
@@ -270,15 +294,27 @@ def _check_innings_complete(inn: dict[str, Any]) -> None:
 
 def validate_event(state: dict[str, Any], event_type: str, payload: dict[str, Any]) -> str | None:
     """Validate an event against the current match state. Returns error string or None."""
-    if state["status"] == "completed" and event_type not in {"note"}:
+    if state["status"] == "completed" and event_type not in {"note", "start_super_over"}:
         return "Match is already completed."
 
+    if event_type == "start_super_over":
+        if state["status"] != "completed" or (state.get("result") or {}).get("type") != "tie":
+            return "Super Over can only be started after a tied match."
+        striker = normalize_name(payload.get("striker", ""))
+        non_striker = normalize_name(payload.get("non_striker", ""))
+        bowler = normalize_name(payload.get("bowler", ""))
+        if not striker or not non_striker or not bowler:
+            return "Striker, non-striker, and bowler are required for the Super Over."
+        if striker.lower() == non_striker.lower():
+            return "Striker and non-striker must be different players."
+        return None
+
     if event_type == "start_innings":
-        if state["current_innings_index"] == 0 and len(state["innings"]) == 1:
-            inn1 = state["innings"][0]
-            if inn1["status"] != "completed":
-                return "First innings is not complete yet."
-        elif len(state["innings"]) >= 2:
+        if len(state["innings"]) % 2 == 1:
+            prev_inn = state["innings"][-1]
+            if prev_inn["status"] != "completed":
+                return "Current innings is not complete yet."
+        else:
             return "Second innings has already started."
         striker = normalize_name(payload.get("striker", ""))
         non_striker = normalize_name(payload.get("non_striker", ""))
@@ -584,28 +620,82 @@ def replay_match(match_row: dict[str, Any], events: list[dict[str, Any]]) -> dic
                 state["notes"].append({"seq": seq, "text": text, "at": ev.get("created_at")})
             continue
 
+        if etype == "start_super_over":
+            prev_last = state["innings"][-1]
+            existing_so = sum(1 for x in state["innings"] if x.get("is_super_over")) // 2
+            so_num = existing_so + 1
+            # Standard cricket rule: team that batted second bats first in the Super Over
+            so_inn = _new_innings(
+                len(state["innings"]) + 1,
+                prev_last["batting_team"],
+                prev_last["bowling_team"],
+                max_overs=1,
+                max_wickets=min(2, max_wickets),
+                target=None,
+                is_super_over=True,
+                super_over_number=so_num,
+            )
+            state["innings"].append(so_inn)
+            state["current_innings_index"] = len(state["innings"]) - 1
+            state["status"] = "live"
+            state["result"] = None
+            striker = normalize_name(payload.get("striker", ""))
+            non_striker = normalize_name(payload.get("non_striker", ""))
+            bowler = normalize_name(payload.get("bowler", ""))
+            if striker:
+                _ensure_batter(so_inn, striker)
+                so_inn["striker"] = striker
+                _maybe_add_to_squad(state, so_inn["batting_team"], striker)
+            if non_striker:
+                _ensure_batter(so_inn, non_striker)
+                so_inn["non_striker"] = non_striker
+                _maybe_add_to_squad(state, so_inn["batting_team"], non_striker)
+            if bowler:
+                _ensure_bowler(so_inn, bowler)
+                so_inn["current_bowler"] = bowler
+                _maybe_add_to_squad(state, so_inn["bowling_team"], bowler)
+            so_inn["partnership"] = {
+                "runs": 0,
+                "balls": 0,
+                "batter1": so_inn["striker"],
+                "batter2": so_inn["non_striker"],
+            }
+            so_title = "Super Over" if so_num == 1 else f"Super Over {so_num}"
+            so_inn["commentary"].insert(
+                0,
+                {
+                    "seq": seq,
+                    "over": "0.0",
+                    "label": "SO",
+                    "text": f"{so_title} begins! {striker} & {non_striker} vs {bowler} (1 over, 2 wickets)",
+                    "kind": "info",
+                },
+            )
+            continue
+
         if etype == "start_innings":
-            inn1 = state["innings"][0]
-            if len(state["innings"]) == 1:
-                if inn1["status"] == "in_progress" and seq == 1:
-                    # Initial setup for innings 1 openers & bowler
-                    inn = inn1
-                elif inn1["status"] == "completed":
-                    target = inn1["runs"] + 1
-                    inn2 = _new_innings(
-                        2,
-                        inn1["bowling_team"],
-                        inn1["batting_team"],
-                        state["overs"],
-                        max_wickets,
-                        target=target,
-                    )
-                    state["innings"].append(inn2)
-                    state["current_innings_index"] = 1
-                    state["status"] = "live"
-                    inn = inn2
-                else:
-                    inn = inn1
+            if len(state["innings"]) == 1 and state["innings"][0]["status"] == "in_progress" and seq == 1:
+                inn = state["innings"][0]
+            elif len(state["innings"]) % 2 == 1 and state["innings"][-1]["status"] == "completed":
+                prev_inn = state["innings"][-1]
+                target = prev_inn["runs"] + 1
+                is_so = bool(prev_inn.get("is_super_over"))
+                so_num = prev_inn.get("super_over_number")
+                next_inn = _new_innings(
+                    len(state["innings"]) + 1,
+                    prev_inn["bowling_team"],
+                    prev_inn["batting_team"],
+                    1 if is_so else state["overs"],
+                    min(2, max_wickets) if is_so else max_wickets,
+                    target=target,
+                    is_super_over=is_so,
+                    super_over_number=so_num,
+                )
+                state["innings"].append(next_inn)
+                state["current_innings_index"] = len(state["innings"]) - 1
+                state["status"] = "live"
+                state["result"] = None
+                inn = next_inn
             else:
                 inn = state["innings"][state["current_innings_index"]]
 
@@ -1084,18 +1174,21 @@ def _apply_ball(state: dict[str, Any], inn: dict[str, Any], seq: int, payload: d
 
 
 def _sync_match_status(state: dict[str, Any]) -> None:
-    if len(state["innings"]) == 1:
-        if state["innings"][0]["status"] == "completed":
+    if len(state["innings"]) % 2 == 1:
+        if state["innings"][-1]["status"] == "completed":
             state["status"] = "innings_break"
+            state["result"] = None
         else:
             state["status"] = "live"
+            state["result"] = None
     else:
-        inn2 = state["innings"][1]
-        if inn2["status"] == "completed":
+        last_inn = state["innings"][-1]
+        if last_inn["status"] == "completed":
             state["status"] = "completed"
             state["result"] = _compute_result(state, state["innings"])
         else:
             state["status"] = "live"
+            state["result"] = None
 
 
 def compute_match_awards(state: dict[str, Any]) -> dict[str, Any]:
@@ -1134,7 +1227,10 @@ def compute_match_awards(state: dict[str, Any]) -> dict[str, Any]:
             }
         return players[key]
 
-    innings_list = state.get("innings") or []
+    # Main match innings only for official awards (ICC/IPL Super Over convention)
+    innings_list = [inn for inn in (state.get("innings") or []) if not inn.get("is_super_over")]
+    if not innings_list:
+        innings_list = state.get("innings") or []
     is_close_match = False
     if state.get("status") == "completed" and len(innings_list) == 2:
         inn1, inn2 = innings_list[0], innings_list[1]
@@ -1375,6 +1471,9 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
         innings_summaries.append(
             {
                 "number": inn["number"],
+                "label": inn.get("label") or f"Innings {inn['number']}",
+                "is_super_over": bool(inn.get("is_super_over")),
+                "super_over_number": inn.get("super_over_number"),
                 "batting_team": inn["batting_team"],
                 "bowling_team": inn["bowling_team"],
                 "runs": inn["runs"],
