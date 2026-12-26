@@ -1848,7 +1848,7 @@
               <div class="squad-chips" id="m-squada-list">${renderSquadChips("A", state.newSquadA)}</div>
               <div class="impact-section">
                 <div class="squad-label-row">
-                  <label for="m-impacta-input" style="font-size:0.78rem;color:var(--text-muted);">Impact Subs · Bench (optional)</label>
+                  <label for="m-impacta-input">Impact Subs (opt.)</label>
                   <span class="squad-head-actions">
                     <button type="button" class="scan-chip-btn" data-scan-team="A" data-scan-role="impact" title="Scan impact subs list">${icons.camera} Scan</button>
                     <span class="squad-count tabular" id="m-impacta-count">${impCountA} / 4</span>
@@ -1876,7 +1876,7 @@
               <div class="squad-chips" id="m-squadb-list">${renderSquadChips("B", state.newSquadB)}</div>
               <div class="impact-section">
                 <div class="squad-label-row">
-                  <label for="m-impactb-input" style="font-size:0.78rem;color:var(--text-muted);">Impact Subs · Bench (optional)</label>
+                  <label for="m-impactb-input">Impact Subs (opt.)</label>
                   <span class="squad-head-actions">
                     <button type="button" class="scan-chip-btn" data-scan-team="B" data-scan-role="impact" title="Scan impact subs list">${icons.camera} Scan</button>
                     <span class="squad-count tabular" id="m-impactb-count">${impCountB} / 4</span>

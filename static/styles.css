@@ -1588,18 +1588,85 @@ table.score-table .num { text-align: right; font-variant-numeric: tabular-nums; 
 }
 
 .impact-section {
-  margin-top: 8px;
-  padding-top: 8px;
+  margin-top: 4px;
+  padding-top: 6px;
   border-top: 1px dashed var(--border);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
+}
+
+.impact-section .squad-label-row label {
+  font-size: 0.73rem !important;
+  font-weight: 650;
+  color: var(--text-muted);
+}
+
+.impact-section .squad-count {
+  font-size: 0.68rem;
+}
+
+.impact-section .scan-chip-btn {
+  padding: 2px 6px;
+  font-size: 0.66rem;
+  gap: 3px;
+}
+
+.impact-section .scan-chip-btn svg {
+  width: 11px;
+  height: 11px;
+}
+
+.impact-section .squad-input-row {
+  gap: 6px;
+}
+
+.impact-section .squad-input-row .input {
+  padding: 6px 9px;
+  font-size: 0.8rem;
+  border-radius: 8px;
+  min-height: 32px;
+}
+
+.impact-section .squad-add-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+
+.impact-section .squad-add-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.impact-section .squad-chips {
+  gap: 4px;
+  margin-top: 2px;
+  min-height: 18px;
+}
+
+.impact-section .squad-empty {
+  font-size: 0.7rem;
+  padding: 1px 0;
 }
 
 .squad-chip.impact {
   background: var(--amber-soft);
   border-color: color-mix(in srgb, var(--amber) 40%, transparent);
   color: var(--amber-text);
+  padding: 2px 5px 2px 7px;
+  font-size: 0.72rem;
+  gap: 4px;
+}
+
+.squad-chip.impact .squad-chip-num {
+  font-size: 0.64rem;
+}
+
+.squad-chip.impact .squad-chip-remove {
+  width: 15px;
+  height: 15px;
+  font-size: 0.82rem;
 }
 
 .squad-chip.impact .squad-chip-num,
@@ -1617,10 +1684,10 @@ table.score-table .num { text-align: right; font-variant-numeric: tabular-nums; 
 .imp-tag {
   display: inline-flex;
   align-items: center;
-  margin-left: 6px;
-  padding: 1px 6px;
+  margin-left: 5px;
+  padding: 1px 5px;
   border-radius: 999px;
-  font-size: 0.65rem;
+  font-size: 0.6rem;
   font-weight: 800;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -1638,15 +1705,15 @@ table.score-table .num { text-align: right; font-variant-numeric: tabular-nums; 
 }
 
 .impact-summary-card {
-  padding: 12px 16px;
+  padding: 9px 12px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: var(--surface);
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  font-size: 0.82rem;
+  gap: 5px;
+  font-size: 0.76rem;
 }
 
 .impact-summary-row {
