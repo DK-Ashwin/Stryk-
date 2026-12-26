@@ -13,3 +13,6 @@ based on the score man of the match..game changer..best batsman..best bowler..mo
 
 24 dec//
 added signin featuer
+
+25 dec //
+add the feature to scan the players list or playing 11 if written on paper or any other forms using camera feature and read the inpur.

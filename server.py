@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from engine import build_summary, normalize_name, replay_match, validate_event
+from ocr_players import extract_players_from_image, tesseract_available
 from pdf_report import build_match_pdf, build_scorecard_filename
 from qr import qr_svg
 
@@ -1297,11 +1298,11 @@ class StrykHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json(self) -> dict[str, Any]:
+    def _read_json(self, max_bytes: int = 256_000) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
-        if length > 256_000:
+        if length > max_bytes:
             raise ValueError("Request body too large.")
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
@@ -1364,7 +1365,12 @@ class StrykHandler(BaseHTTPRequestHandler):
                     lan_url = f"http://{self.server.lan_ip}:{self.server.server_port}"
                 return self._send_json(
                     200,
-                    {"origin": origin, "lan_url": lan_url, "port": self.server.server_port},
+                    {
+                        "origin": origin,
+                        "lan_url": lan_url,
+                        "port": self.server.server_port,
+                        "ocr_available": tesseract_available(),
+                    },
                 )
 
             if path == "/api/auth/me":
@@ -1456,8 +1462,9 @@ class StrykHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        max_body = 14_000_000 if path == "/api/ocr/players" else 256_000
         try:
-            body = self._read_json()
+            body = self._read_json(max_bytes=max_body)
         except ValueError as exc:
             return self._send_json(400, {"error": str(exc)})
         except Exception:
@@ -1489,6 +1496,14 @@ class StrykHandler(BaseHTTPRequestHandler):
                 self.server.store.revoke_user_token(self._extract_user_token())
                 clear = self._build_auth_cookie("", clear=True)
                 return self._send_json(200, {"ok": True}, extra_headers=[("Set-Cookie", clear)])
+
+            if path == "/api/ocr/players":
+                user = self._require_user()
+                if not user:
+                    return
+                image_data = body.get("image") or ""
+                result = extract_players_from_image(image_data)
+                return self._send_json(200, result)
 
             if path == "/api/matches":
                 user = self._require_user()

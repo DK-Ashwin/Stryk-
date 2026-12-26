@@ -169,6 +169,7 @@
     download: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
     trophy: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`,
     zap: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+    camera: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>`,
     close: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
   };
 
@@ -1835,7 +1836,10 @@
             <div class="field">
               <div class="squad-label-row">
                 <label for="m-squada-input">Team A Playing XI (optional)</label>
-                <span class="squad-count tabular" id="m-squada-count">${countA} / 11</span>
+                <span class="squad-head-actions">
+                  <button type="button" class="scan-chip-btn" data-scan-team="A" data-scan-role="playing" title="Scan player list with camera or image">${icons.camera} Scan</button>
+                  <span class="squad-count tabular" id="m-squada-count">${countA} / 11</span>
+                </span>
               </div>
               <div class="squad-input-row">
                 <input id="m-squada-input" class="input" placeholder="Enter player name" autocomplete="off" />
@@ -1845,7 +1849,10 @@
               <div class="impact-section">
                 <div class="squad-label-row">
                   <label for="m-impacta-input" style="font-size:0.78rem;color:var(--text-muted);">Impact Subs · Bench (optional)</label>
-                  <span class="squad-count tabular" id="m-impacta-count">${impCountA} / 4</span>
+                  <span class="squad-head-actions">
+                    <button type="button" class="scan-chip-btn" data-scan-team="A" data-scan-role="impact" title="Scan impact subs list">${icons.camera} Scan</button>
+                    <span class="squad-count tabular" id="m-impacta-count">${impCountA} / 4</span>
+                  </span>
                 </div>
                 <div class="squad-input-row">
                   <input id="m-impacta-input" class="input" placeholder="Enter impact sub name" autocomplete="off" />
@@ -1857,7 +1864,10 @@
             <div class="field">
               <div class="squad-label-row">
                 <label for="m-squadb-input">Team B Playing XI (optional)</label>
-                <span class="squad-count tabular" id="m-squadb-count">${countB} / 11</span>
+                <span class="squad-head-actions">
+                  <button type="button" class="scan-chip-btn" data-scan-team="B" data-scan-role="playing" title="Scan player list with camera or image">${icons.camera} Scan</button>
+                  <span class="squad-count tabular" id="m-squadb-count">${countB} / 11</span>
+                </span>
               </div>
               <div class="squad-input-row">
                 <input id="m-squadb-input" class="input" placeholder="Enter player name" autocomplete="off" />
@@ -1867,7 +1877,10 @@
               <div class="impact-section">
                 <div class="squad-label-row">
                   <label for="m-impactb-input" style="font-size:0.78rem;color:var(--text-muted);">Impact Subs · Bench (optional)</label>
-                  <span class="squad-count tabular" id="m-impactb-count">${impCountB} / 4</span>
+                  <span class="squad-head-actions">
+                    <button type="button" class="scan-chip-btn" data-scan-team="B" data-scan-role="impact" title="Scan impact subs list">${icons.camera} Scan</button>
+                    <span class="squad-count tabular" id="m-impactb-count">${impCountB} / 4</span>
+                  </span>
                 </div>
                 <div class="squad-input-row">
                   <input id="m-impactb-input" class="input" placeholder="Enter impact sub name" autocomplete="off" />
@@ -2793,6 +2806,395 @@
           if (mNonStrikerCombo) mNonStrikerCombo.refresh();
           if (mBowlerCombo) mBowlerCombo.refresh();
         });
+      });
+
+      const openScanSquadModal = (teamKey, role = "playing") => {
+        const isImpact = role === "impact";
+        const maxPlayers = getMaxPlayers();
+        const maxImpact = Math.max(0, 15 - maxPlayers);
+        const xiList = teamKey === "A" ? state.newSquadA : state.newSquadB;
+        const impList = teamKey === "A" ? state.newImpactA : state.newImpactB;
+        const teamLabel = (document.getElementById(teamKey === "A" ? "m-teama" : "m-teamb")?.value.trim()) || `Team ${teamKey}`;
+        const slotsLeft = isImpact ? Math.max(0, maxImpact - impList.length) : Math.max(0, maxPlayers - xiList.length);
+        const benchSlotsLeft = Math.max(0, maxImpact - impList.length);
+        const targetLabel = isImpact ? "Impact Subs" : (maxPlayers === 11 ? "Playing XI" : "Squad");
+
+        if (slotsLeft <= 0 && (isImpact || benchSlotsLeft <= 0)) {
+          toast(`${teamLabel}'s ${targetLabel} is already full.`, "error");
+          return;
+        }
+
+        let stream = null;
+        let previewUrl = "";
+        let rawText = "";
+        let ocrEngine = "";
+        let detectedRows = []; // [{ name, checked }]
+        let statusText = "";
+        let stage = "pick"; // pick | camera | scanning | review
+
+        const stopStream = () => {
+          if (stream) {
+            stream.getTracks().forEach((t) => t.stop());
+            stream = null;
+          }
+        };
+
+        const parsePlayerNamesClient = (text) => {
+          if (!text) return [];
+          const headerRe = /^(?:(?:team\s*(?:a|b|1|2)\s+)?(?:playing\s*(?:xi|11|squad|team)|team\s*(?:a|b|1|2|list|name|sheet|players)?|(?:full\s*)?squad(?:\s*list)?|players?(?:\s*list|\s*names?)?|impact\s*(?:subs?|players?)(?:\s*list)?|substitutes?|bench|reserves?|extras?|12th\s*man)|match(?:\s*title|\s*no|\s*date)?|date|venue|ground|pitch|overs?|toss|captain|vice\s*captain|wicket\s*keeper|umpire|scorer|signature|sign|sl\.?\s*no|sr\.?\s*no|s\.?\s*no|no\.?|name)$/i;
+          const seen = new Set();
+          const out = [];
+          for (const origLine of String(text).split(/\r?\n/)) {
+            const line = origLine.trim();
+            if (!line) continue;
+            if (/^(?:venue|ground|date|time|match|toss|overs|umpire|scorer|title|format|signature)\s*[:\-]/i.test(line)) continue;
+            const parts = /[,;]/.test(line) ? line.split(/[,;]+/) : (line.includes("\t") ? line.split(/\t+/) : [line]);
+            for (const p of parts) {
+              let s = p.trim();
+              s = s.replace(/^\s*(?:\(?\d{1,2}\)?[.)\-:]+|\(?[•·▪◦*+|]+\)?\s*|[#\-–—]\s+)+/, "");
+              s = s.replace(/^\s*\d{1,2}\s+(?=[A-Za-z])/, "");
+              s = s.replace(/^(?:12th\s*man|captain|cap|c|wk|vc)\s*[:\-]\s*/i, "");
+              s = s.replace(/\s*(?:[\(\[]\s*(?:c|vc|wk|w\/k|cap|capt|captain|keeper|bat|batter|batsman|bowl|bowler|ar|all[\s-]*rounder|sub|imp|impact)\s*[\)\]]|\s+[-–—]\s*(?:c|vc|wk|captain|wicket[\s-]*keeper|batter|batsman|bowler|all[\s-]*rounder|sub|impact)\b.*)+\s*$/i, "");
+              s = s.replace(/^[^A-Za-z]+/, "").replace(/[^A-Za-z.'\s-]+$/, "").replace(/\s+/g, " ").trim().replace(/[-:;,]$/, "").trim();
+              if (!s || headerRe.test(s.replace(/[:\-]+$/, "").trim())) continue;
+              const letters = (s.match(/[A-Za-z]/g) || []).length;
+              const digits = (s.match(/\d/g) || []).length;
+              if (letters < 2 || digits > letters) continue;
+              s = s.slice(0, 48);
+              const k = s.toLowerCase();
+              if (!seen.has(k)) {
+                seen.add(k);
+                out.push(s);
+              }
+            }
+          }
+          return out;
+        };
+
+        const loadTesseractCdn = () => new Promise((resolve, reject) => {
+          if (window.Tesseract) return resolve(window.Tesseract);
+          const script = document.createElement("script");
+          script.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+          script.async = true;
+          script.onload = () => (window.Tesseract ? resolve(window.Tesseract) : reject(new Error("OCR library failed to initialize.")));
+          script.onerror = () => reject(new Error("Could not load browser OCR. Check your internet connection."));
+          document.head.appendChild(script);
+        });
+
+        const resizeDataUrl = (fileOrDataUrl) => new Promise((resolve, reject) => {
+          const readAsUrl = typeof fileOrDataUrl === "string"
+            ? Promise.resolve(fileOrDataUrl)
+            : new Promise((res, rej) => {
+                const fr = new FileReader();
+                fr.onload = () => res(fr.result);
+                fr.onerror = () => rej(new Error("Could not read image file."));
+                fr.readAsDataURL(fileOrDataUrl);
+              });
+
+          readAsUrl.then((src) => {
+            const img = new Image();
+            img.onload = () => {
+              const maxSide = 1800;
+              let { width, height } = img;
+              if (width > maxSide || height > maxSide) {
+                const scale = maxSide / Math.max(width, height);
+                width = Math.max(1, Math.round(width * scale));
+                height = Math.max(1, Math.round(height * scale));
+              }
+              const canvas = document.createElement("canvas");
+              canvas.width = width;
+              canvas.height = height;
+              const ctx = canvas.getContext("2d");
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(0, 0, width, height);
+              ctx.drawImage(img, 0, 0, width, height);
+              resolve(canvas.toDataURL("image/jpeg", 0.88));
+            };
+            img.onerror = () => reject(new Error("Unsupported or corrupted image."));
+            img.src = src;
+          }).catch(reject);
+        });
+
+        const runOcr = async (source) => {
+          stopStream();
+          stage = "scanning";
+          statusText = "Preparing image…";
+          renderModalContent();
+          try {
+            const dataUrl = await resizeDataUrl(source);
+            previewUrl = dataUrl;
+            statusText = "Reading player names from image…";
+            renderModalContent();
+
+            let players = [];
+            rawText = "";
+            ocrEngine = "";
+
+            // 1. Try fast local/server Tesseract OCR first
+            try {
+              const resp = await api("/api/ocr/players", {
+                method: "POST",
+                body: JSON.stringify({ image: dataUrl }),
+              });
+              if (resp && resp.available) {
+                rawText = resp.raw_text || "";
+                players = Array.isArray(resp.players) ? resp.players : [];
+                ocrEngine = "Server OCR (Tesseract)";
+              }
+            } catch (err) {
+              if (err.code === "AUTH_REQUIRED") {
+                closeModal();
+                openAuthModal("login");
+                return;
+              }
+              // Fall through to browser OCR fallback
+            }
+
+            // 2. Fallback: load Tesseract.js in the browser if server OCR isn't installed
+            if (!ocrEngine) {
+              statusText = "Loading browser OCR…";
+              renderModalContent();
+              const T = await loadTesseractCdn();
+              const res = await T.recognize(dataUrl, "eng", {
+                logger: (msg) => {
+                  if (msg.status === "recognizing text" && typeof msg.progress === "number") {
+                    const el = document.getElementById("scan-status-text");
+                    if (el) el.textContent = `Reading player names… ${Math.round(msg.progress * 100)}%`;
+                  }
+                },
+              });
+              rawText = (res && res.data && res.data.text) ? res.data.text.trim() : "";
+              players = parsePlayerNamesClient(rawText);
+              ocrEngine = "Browser OCR (Tesseract.js)";
+            }
+
+            const existingLower = new Set([...xiList, ...impList].map((n) => n.toLowerCase()));
+            detectedRows = players.map((name) => ({
+              name,
+              checked: !existingLower.has(name.toLowerCase()),
+            }));
+            stage = "review";
+            renderModalContent();
+          } catch (err) {
+            toast(err.message || "Could not scan image.", "error");
+            stage = "pick";
+            renderModalContent();
+          }
+        };
+
+        const renderModalContent = () => {
+          const bodyEl = document.querySelector("#modal-root .modal-body");
+          if (!bodyEl) return;
+
+          if (stage === "pick") {
+            const hasGetUserMedia = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+            bodyEl.innerHTML = `
+              <div class="info-note mb-2">
+                Snap a clear, well-lit photo of a handwritten or printed <strong>${esc(targetLabel)}</strong> sheet. You can review and edit every name before adding.
+              </div>
+              <div class="scan-actions-grid">
+                <label class="btn btn-primary" style="cursor:pointer;">
+                  ${icons.camera} Take Photo
+                  <input type="file" id="scan-capture-input" accept="image/*" capture="environment" hidden />
+                </label>
+                <label class="btn" style="cursor:pointer;">
+                  Upload Image
+                  <input type="file" id="scan-file-input" accept="image/*" hidden />
+                </label>
+                ${hasGetUserMedia ? `<button type="button" class="btn full-span" id="scan-live-cam-btn">${icons.camera} Open Live Camera Preview</button>` : ""}
+              </div>
+              <div class="small muted">Tips: hold the camera straight over the list, keep one name per line, and avoid shadows on the paper.</div>
+            `;
+            const capInp = document.getElementById("scan-capture-input");
+            const fileInp = document.getElementById("scan-file-input");
+            if (capInp) capInp.onchange = () => { if (capInp.files && capInp.files[0]) runOcr(capInp.files[0]); };
+            if (fileInp) fileInp.onchange = () => { if (fileInp.files && fileInp.files[0]) runOcr(fileInp.files[0]); };
+            const liveBtn = document.getElementById("scan-live-cam-btn");
+            if (liveBtn) {
+              liveBtn.onclick = async () => {
+                try {
+                  stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } },
+                    audio: false,
+                  });
+                  stage = "camera";
+                  renderModalContent();
+                } catch {
+                  toast("Camera access blocked or unavailable — use Take Photo or Upload Image instead.", "error");
+                }
+              };
+            }
+            return;
+          }
+
+          if (stage === "camera") {
+            bodyEl.innerHTML = `
+              <div class="scan-video-wrap">
+                <video id="scan-video" autoplay playsinline muted></video>
+              </div>
+              <div class="scan-actions-grid">
+                <button type="button" class="btn" id="scan-cam-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="scan-cam-snap">${icons.camera} Capture Photo</button>
+              </div>
+            `;
+            const video = document.getElementById("scan-video");
+            if (video && stream) video.srcObject = stream;
+            document.getElementById("scan-cam-cancel").onclick = () => {
+              stopStream();
+              stage = "pick";
+              renderModalContent();
+            };
+            document.getElementById("scan-cam-snap").onclick = () => {
+              if (!video || !video.videoWidth) {
+                toast("Camera is still starting — try again in a second.", "error");
+                return;
+              }
+              const canvas = document.createElement("canvas");
+              canvas.width = video.videoWidth;
+              canvas.height = video.videoHeight;
+              canvas.getContext("2d").drawImage(video, 0, 0);
+              runOcr(canvas.toDataURL("image/jpeg", 0.9));
+            };
+            return;
+          }
+
+          if (stage === "scanning") {
+            bodyEl.innerHTML = `
+              ${previewUrl ? `<div class="scan-preview-row"><img src="${previewUrl}" alt="Scanned sheet" class="scan-preview-thumb" /><div class="small muted">Processing team sheet…</div></div>` : ""}
+              <div class="scan-status">
+                <span class="scan-spinner"></span>
+                <span id="scan-status-text">${esc(statusText)}</span>
+              </div>
+            `;
+            return;
+          }
+
+          // stage === "review"
+          const checkedCount = detectedRows.filter((r) => r.checked && cleanName(r.name)).length;
+          const canSpillToBench = !isImpact && benchSlotsLeft > 0 && checkedCount > slotsLeft;
+
+          bodyEl.innerHTML = `
+            <div class="scan-preview-row">
+              ${previewUrl ? `<img src="${previewUrl}" alt="Scanned list" class="scan-preview-thumb" />` : ""}
+              <div style="flex:1;min-width:0;">
+                <div style="font-weight:750;font-size:0.86rem;">${detectedRows.length} name${detectedRows.length === 1 ? "" : "s"} detected</div>
+                <div class="small muted">${esc(ocrEngine || "OCR")} · ${slotsLeft} ${esc(targetLabel)} slot${slotsLeft === 1 ? "" : "s"} left</div>
+              </div>
+              <button type="button" class="btn btn-sm" id="scan-retry-btn">Rescan</button>
+            </div>
+            ${detectedRows.length
+              ? `<div class="scan-list" id="scan-rows-list">
+                  ${detectedRows.map((row, idx) => `
+                    <div class="scan-row">
+                      <input type="checkbox" data-scan-chk="${idx}" ${row.checked ? "checked" : ""} />
+                      <input type="text" class="input" data-scan-name="${idx}" value="${esc(row.name)}" maxlength="48" placeholder="Player name" />
+                      <button type="button" class="squad-chip-remove" data-scan-del="${idx}" aria-label="Remove row" title="Remove">&times;</button>
+                    </div>
+                  `).join("")}
+                </div>`
+              : `<div class="warn-note mb-2">No clear player names were read. Try a brighter, closer photo or add names manually below.</div>`}
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" id="scan-add-row">${icons.plus} Add Row</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="scan-toggle-raw">View Raw Text</button>
+            </div>
+            <pre class="scan-raw-box" id="scan-raw-box" hidden>${esc(rawText || "(empty)")}</pre>
+            ${canSpillToBench ? `
+              <label class="scan-overflow-opt">
+                <input type="checkbox" id="scan-spill-bench" checked />
+                <span>Add extra players (up to ${benchSlotsLeft}) to <strong>Impact Subs</strong> bench automatically.</span>
+              </label>
+            ` : ""}
+            <button type="button" class="btn btn-primary btn-lg btn-block" id="scan-confirm-btn">Add Selected Players</button>
+          `;
+
+          document.getElementById("scan-retry-btn").onclick = () => {
+            stage = "pick";
+            renderModalContent();
+          };
+          document.getElementById("scan-toggle-raw").onclick = () => {
+            const box = document.getElementById("scan-raw-box");
+            if (box) box.hidden = !box.hidden;
+          };
+          document.getElementById("scan-add-row").onclick = () => {
+            detectedRows.push({ name: "", checked: true });
+            renderModalContent();
+            const inputs = bodyEl.querySelectorAll("[data-scan-name]");
+            if (inputs.length) inputs[inputs.length - 1].focus();
+          };
+          bodyEl.querySelectorAll("[data-scan-chk]").forEach((cb) => {
+            cb.onchange = () => { detectedRows[Number(cb.dataset.scanChk)].checked = cb.checked; };
+          });
+          bodyEl.querySelectorAll("[data-scan-name]").forEach((inp) => {
+            inp.oninput = () => { detectedRows[Number(inp.dataset.scanName)].name = inp.value; };
+          });
+          bodyEl.querySelectorAll("[data-scan-del]").forEach((btn) => {
+            btn.onclick = () => {
+              detectedRows.splice(Number(btn.dataset.scanDel), 1);
+              renderModalContent();
+            };
+          });
+          document.getElementById("scan-confirm-btn").onclick = () => {
+            const spill = Boolean(document.getElementById("scan-spill-bench")?.checked);
+            let addedMain = 0;
+            let addedBench = 0;
+            let skipped = 0;
+
+            for (const row of detectedRows) {
+              if (!row.checked) continue;
+              const name = cleanName(row.name);
+              if (!name) continue;
+              const exists = xiList.some((p) => p.toLowerCase() === name.toLowerCase())
+                || impList.some((p) => p.toLowerCase() === name.toLowerCase());
+              if (exists) {
+                skipped++;
+                continue;
+              }
+              if (isImpact) {
+                if (impList.length < maxImpact) {
+                  impList.push(name);
+                  addedMain++;
+                } else {
+                  skipped++;
+                }
+              } else {
+                if (xiList.length < maxPlayers) {
+                  xiList.push(name);
+                  addedMain++;
+                } else if (spill && impList.length < maxImpact) {
+                  impList.push(name);
+                  addedBench++;
+                } else {
+                  skipped++;
+                }
+              }
+            }
+
+            syncSquadUI(teamKey);
+            if (mStrikerCombo) mStrikerCombo.refresh();
+            if (mNonStrikerCombo) mNonStrikerCombo.refresh();
+            if (mBowlerCombo) mBowlerCombo.refresh();
+            closeModal();
+
+            const parts = [];
+            if (addedMain) parts.push(`${addedMain} added to ${targetLabel}`);
+            if (addedBench) parts.push(`${addedBench} added to Impact Subs`);
+            if (skipped) parts.push(`${skipped} skipped (duplicate/full)`);
+            toast(parts.length ? parts.join(" · ") : "No new players added.", parts.length && (addedMain || addedBench) ? "success" : "info");
+          };
+        };
+
+        openModal(`Scan ${targetLabel} — ${teamLabel}`, `<div></div>`, "", () => {
+          const prevCleanup = state.modalCleanup;
+          state.modalCleanup = () => {
+            stopStream();
+            if (prevCleanup) prevCleanup();
+          };
+          renderModalContent();
+        });
+      };
+
+      document.querySelectorAll("[data-scan-team]").forEach((btn) => {
+        btn.onclick = () => openScanSquadModal(btn.dataset.scanTeam, btn.dataset.scanRole || "playing");
       });
 
       const form = document.getElementById("create-match-form");

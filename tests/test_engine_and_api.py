@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from engine import replay_match, validate_event
+from ocr_players import parse_player_names, tesseract_available
 from pdf_report import build_match_pdf, build_scorecard_filename
 from qr import make_qr_matrix, qr_svg
 from server import create_app_server
@@ -676,6 +677,73 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 200)
         code, empty_after_del = alice_dev1.request("GET", "/api/matches")
         self.assertEqual(empty_after_del["matches"], [])
+
+    def test_ocr_player_parser_and_endpoint(self):
+        sample_text = """
+        Team A Playing XI
+        Date: 26 Dec 2026
+        Venue: Central Oval
+        1. Aarav Mehta (C)
+        2) Rohan Iyer (WK)
+        3 - Kabir Nair
+        4. Dev Patel, Vikram Rao
+        5. Aarav Mehta
+        12th Man: Yash Tiwari
+        Signature: ____
+        """
+        names = parse_player_names(sample_text)
+        self.assertEqual(
+            names,
+            ["Aarav Mehta", "Rohan Iyer", "Kabir Nair", "Dev Patel", "Vikram Rao", "Yash Tiwari"],
+        )
+
+        # Auth required for /api/ocr/players
+        anon = APIClient(self.base_url)
+        code, err = anon.request("POST", "/api/ocr/players", {"image": ""})
+        self.assertEqual(code, 401)
+        self.assertEqual(err.get("code"), "AUTH_REQUIRED")
+
+        # /api/info advertises ocr_available
+        code, info = anon.request("GET", "/api/info")
+        self.assertEqual(code, 200)
+        self.assertIn("ocr_available", info)
+
+        if tesseract_available():
+            import base64
+            import io
+            from PIL import Image, ImageDraw, ImageFont
+
+            img = Image.new("RGB", (900, 520), "white")
+            draw = ImageDraw.Draw(img)
+            try:
+                font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 34)
+            except Exception:
+                font = ImageFont.load_default()
+            lines = [
+                "Playing XI",
+                "1. Virat Sharma (C)",
+                "2. Rohit Nair (WK)",
+                "3. Shubman Verma",
+                "4. Hardik Patel",
+            ]
+            y = 40
+            for ln in lines:
+                draw.text((50, y), ln, fill="black", font=font)
+                y += 85
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+            client = self._signed_in_client("ocr_tester", "pass1234")
+            code, resp = client.request("POST", "/api/ocr/players", {"image": data_url})
+            self.assertEqual(code, 200)
+            self.assertTrue(resp["available"])
+            self.assertEqual(resp["engine"], "tesseract")
+            joined = " ".join(resp["players"])
+            self.assertIn("Virat", joined)
+            self.assertIn("Rohit", joined)
+            self.assertIn("Shubman", joined)
+            self.assertIn("Hardik", joined)
 
 
 if __name__ == "__main__":
