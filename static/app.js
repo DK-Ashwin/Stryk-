@@ -26,6 +26,7 @@
     newSquadB: [],
     newImpactA: [],
     newImpactB: [],
+    newImpactEnabled: false,
   };
 
   document.documentElement.setAttribute("data-theme", state.theme);
@@ -284,6 +285,7 @@
       state.newSquadB = [];
       state.newImpactA = [];
       state.newImpactB = [];
+      state.newImpactEnabled = false;
       render();
       return;
     }
@@ -609,6 +611,7 @@
             state.newSquadB = [];
             state.newImpactA = [];
             state.newImpactB = [];
+            state.newImpactEnabled = false;
             state.route = "match";
             connectSSE(data.match.id);
           }
@@ -1846,7 +1849,7 @@
                 <button type="button" class="btn btn-primary squad-add-btn" id="m-squada-add" aria-label="Add player to Team A" title="Add player">${icons.plus}</button>
               </div>
               <div class="squad-chips" id="m-squada-list">${renderSquadChips("A", state.newSquadA)}</div>
-              <div class="impact-section">
+              <div class="impact-section" id="m-impacta-section" ${state.newImpactEnabled ? "" : "hidden"}>
                 <div class="squad-label-row">
                   <label for="m-impacta-input">Impact Subs (opt.)</label>
                   <span class="squad-head-actions">
@@ -1874,7 +1877,7 @@
                 <button type="button" class="btn btn-primary squad-add-btn" id="m-squadb-add" aria-label="Add player to Team B" title="Add player">${icons.plus}</button>
               </div>
               <div class="squad-chips" id="m-squadb-list">${renderSquadChips("B", state.newSquadB)}</div>
-              <div class="impact-section">
+              <div class="impact-section" id="m-impactb-section" ${state.newImpactEnabled ? "" : "hidden"}>
                 <div class="squad-label-row">
                   <label for="m-impactb-input">Impact Subs (opt.)</label>
                   <span class="squad-head-actions">
@@ -1889,8 +1892,21 @@
                 <div class="squad-chips" id="m-impactb-list">${renderSquadChips("B", state.newImpactB, true)}</div>
               </div>
             </div>
-            <div class="field span-2" style="margin-top:-6px;">
-              <span class="hint" id="m-squad-hint">Each team can register up to a 15-member squad: Playing XI (on field) + optional Impact Subs (bench). Each team may use 1 Impact Sub during the match.</span>
+            <div class="field span-2" style="margin-top:-2px;gap:6px;">
+              <label class="impact-toggle-row ${state.newImpactEnabled ? "active" : ""}" id="m-impact-toggle-label">
+                <input type="checkbox" class="toggle-native" id="m-enable-impact" ${state.newImpactEnabled ? "checked" : ""} />
+                <span class="impact-toggle-info">
+                  <span class="impact-toggle-icon">${icons.zap}</span>
+                  <span class="impact-toggle-text">
+                    <strong>Impact Subs</strong>
+                    <span class="muted" id="m-impact-toggle-meta">(up to 4 per team)</span>
+                  </span>
+                </span>
+                <span class="toggle-switch" aria-hidden="true">
+                  <span class="toggle-thumb"></span>
+                </span>
+              </label>
+              <span class="hint" id="m-squad-hint" ${state.newImpactEnabled ? "" : "hidden"}>Each team can register up to a 15-member squad: Playing XI (on field) + optional Impact Subs (bench). Each team may use 1 Impact Sub during the match.</span>
             </div>
           </div>
 
@@ -2644,7 +2660,28 @@
         if (impAddBtn) impAddBtn.disabled = impFull;
 
         const hintEl = document.getElementById("m-squad-hint");
+        const impToggle = document.getElementById("m-enable-impact");
+        const impToggleLabel = document.getElementById("m-impact-toggle-label");
+        const impToggleMeta = document.getElementById("m-impact-toggle-meta");
+        const impSecA = document.getElementById("m-impacta-section");
+        const impSecB = document.getElementById("m-impactb-section");
+        const showImpact = Boolean(state.newImpactEnabled && maxImpact > 0);
+        if (impToggle) {
+          impToggle.disabled = maxImpact === 0;
+          impToggle.checked = showImpact;
+        }
+        if (impToggleLabel) {
+          impToggleLabel.classList.toggle("active", showImpact);
+        }
+        if (impToggleMeta) {
+          impToggleMeta.textContent = maxImpact > 0
+            ? `(up to ${maxImpact} per team)`
+            : `(0 slots — 15/15 on field)`;
+        }
+        if (impSecA) impSecA.hidden = !showImpact;
+        if (impSecB) impSecB.hidden = !showImpact;
         if (hintEl) {
+          hintEl.hidden = !showImpact;
           hintEl.textContent = maxImpact > 0
             ? `Each team can register up to a 15-member squad: ${maxPlayers} Playing ${maxPlayers === 11 ? "XI" : "players"} + up to ${maxImpact} Impact Sub${maxImpact === 1 ? "" : "s"} (bench). Each team may use 1 Impact Sub during the match.`
             : `All 15 squad slots are assigned to the playing side — no Impact Sub slots remaining.`;
@@ -2721,6 +2758,19 @@
         playersPerSideInput.addEventListener("input", () => {
           syncSquadUI("A");
           syncSquadUI("B");
+        });
+      }
+
+      const enableImpactChk = document.getElementById("m-enable-impact");
+      if (enableImpactChk) {
+        enableImpactChk.addEventListener("change", () => {
+          state.newImpactEnabled = enableImpactChk.checked;
+          syncSquadUI("A");
+          syncSquadUI("B");
+          if (state.newImpactEnabled) {
+            const firstImp = document.getElementById("m-impacta-input");
+            if (firstImp && !firstImp.disabled) firstImp.focus();
+          }
         });
       }
 
@@ -3071,7 +3121,7 @@
 
           // stage === "review"
           const checkedCount = detectedRows.filter((r) => r.checked && cleanName(r.name)).length;
-          const canSpillToBench = !isImpact && benchSlotsLeft > 0 && checkedCount > slotsLeft;
+          const canSpillToBench = state.newImpactEnabled && !isImpact && benchSlotsLeft > 0 && checkedCount > slotsLeft;
 
           bodyEl.innerHTML = `
             <div class="scan-preview-row">
@@ -3204,10 +3254,13 @@
           // Include any player name typed into the box but not yet clicked with '+'
           addDraftPlayer("A", "playing", true);
           addDraftPlayer("B", "playing", true);
-          addDraftPlayer("A", "impact", true);
-          addDraftPlayer("B", "impact", true);
           const maxPlayers = getMaxPlayers();
           const maxImpact = Math.max(0, 15 - maxPlayers);
+          const useImpact = Boolean(state.newImpactEnabled && maxImpact > 0);
+          if (useImpact) {
+            addDraftPlayer("A", "impact", true);
+            addDraftPlayer("B", "impact", true);
+          }
           if (state.newSquadA.length > maxPlayers) {
             toast(`Team A has ${state.newSquadA.length} players, exceeding Players per Side (${maxPlayers}). Remove ${state.newSquadA.length - maxPlayers} player(s).`, "error");
             return;
@@ -3216,11 +3269,11 @@
             toast(`Team B has ${state.newSquadB.length} players, exceeding Players per Side (${maxPlayers}). Remove ${state.newSquadB.length - maxPlayers} player(s).`, "error");
             return;
           }
-          if (state.newImpactA.length > maxImpact) {
+          if (useImpact && state.newImpactA.length > maxImpact) {
             toast(`Team A has ${state.newImpactA.length} Impact Subs, exceeding the 15-member squad limit (${maxImpact} allowed).`, "error");
             return;
           }
-          if (state.newImpactB.length > maxImpact) {
+          if (useImpact && state.newImpactB.length > maxImpact) {
             toast(`Team B has ${state.newImpactB.length} Impact Subs, exceeding the 15-member squad limit (${maxImpact} allowed).`, "error");
             return;
           }
@@ -3239,8 +3292,8 @@
             title: document.getElementById("m-title").value.trim(),
             squad_a: state.newSquadA.slice(),
             squad_b: state.newSquadB.slice(),
-            impact_subs_a: state.newImpactA.slice(),
-            impact_subs_b: state.newImpactB.slice(),
+            impact_subs_a: useImpact ? state.newImpactA.slice() : [],
+            impact_subs_b: useImpact ? state.newImpactB.slice() : [],
             striker: document.getElementById("m-striker").value.trim(),
             non_striker: document.getElementById("m-nonstriker").value.trim(),
             bowler: document.getElementById("m-bowler").value.trim(),
@@ -3258,6 +3311,7 @@
             state.newSquadB = [];
             state.newImpactA = [];
             state.newImpactB = [];
+            state.newImpactEnabled = false;
             state.route = "match";
             connectSSE(data.match.id);
             toast(`Match created! Code: ${data.match.match_code}`, "success");
